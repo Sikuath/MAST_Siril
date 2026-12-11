@@ -1,70 +1,81 @@
 import gzip
+import http.client
 import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from core.dictionary import (
+    FILE_TYPE_SCORES,
+    MISSION_ALIASES,
+    instrument_score,
+    product_type_score,
+    telescope_key,
+)
+
 # Produits FITS pertinents pour la recherche d'images et mosaïques
 IMAGE_PRODUCTS = {
-    "JWST": (
-        "_cal.fits",
-        "_i2d.fits",
-    ),
-    "Roman": (
-        "calibrated",
-        "mosaic",
-        "coadd",
-    ),
-    "HST": (
-        "_flt.fits",
-        "_flc.fits",
-        "_drz.fits",
-        "_drc.fits",
-    ),
-    "Euclid": (
-        "calibrated",
-        "mosaic",
-        "coadd",
-        "mer",
-        "le3",
-    ),
-    "Spitzer": (
-        "_bcd.fits",
-        "_pbcd.fits",
-    ),
-    "GALEX": (
-        "intensity_map",
-        "intensity",
-        "coadd",
-    ),
-    "TESS": (
-        "_ffic.fits",
-    ),
-    "Kepler": (
-        "ffi",
-        "image",
-    ),
-    "Chandra": (
-        "image",
-        "evt",
-    ),
-    "XMM": (
-        "image",
-        "event",
-    ),
+    mission: tuple(pattern for pattern, _ in preferences)
+    for mission, preferences in FILE_TYPE_SCORES.items()
 }
 
 APP_VERSION = "0.3"
 MAST_API = "https://mast.stsci.edu/api/v0/invoke"
 MAST_DOWNLOAD = "https://mast.stsci.edu/api/v0.1/Download/file"
-MISSIONS = ["Toutes", *IMAGE_PRODUCTS, "FUSE"]
+MISSIONS = ["Toutes", *IMAGE_PRODUCTS]
 DEFAULT_DOWNLOAD_DIR = str(Path.home() / "Astro" / "MAST")
+MAST_PREVIEW_TYPES = (
+    "PREVIEW",
+    "PREVIEW_FULL",
+    "THUMBNAIL",
+    "PREVIEW_THUMB",
+    "PREVIEW_2D",
+)
 
 
-def mast_request(service, params):
+class MastRequestCancelled(Exception):
+    pass
+
+
+class MastRequestCancellation:
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._response = None
+
+    @property
+    def cancelled(self):
+        return self._event.is_set()
+
+    def cancel(self):
+        self._event.set()
+        with self._lock:
+            response = self._response
+        if response is not None:
+            response.close()
+
+    def check(self):
+        if self.cancelled:
+            raise MastRequestCancelled("Recherche MAST annulée.")
+
+    def attach_response(self, response):
+        with self._lock:
+            if self.cancelled:
+                response.close()
+                raise MastRequestCancelled("Recherche MAST annulée.")
+            self._response = response
+
+    def detach_response(self, response):
+        with self._lock:
+            if self._response is response:
+                self._response = None
+
+
+def mast_request(service, params, cancellation=None):
     payload = {
         "service": service,
         "params": params,
@@ -84,8 +95,14 @@ def mast_request(service, params):
         },
         method="POST",
     )
+    response = None
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        if cancellation:
+            cancellation.check()
+        response = urllib.request.urlopen(request, timeout=120)
+        if cancellation:
+            cancellation.attach_response(response)
+        with response:
             body = response.read()
             content_type = response.headers.get("Content-Type", "").lower()
         if "xml" in content_type or body.lstrip().startswith(b"<?xml"):
@@ -101,13 +118,31 @@ def mast_request(service, params):
             result = resolved
         else:
             result = json.loads(body.decode("utf-8"))
+        if cancellation:
+            cancellation.check()
+    except MastRequestCancelled:
+        raise
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace").strip()
         raise RuntimeError(
             f"MAST a répondu HTTP {exc.code}: {detail or exc.reason}"
         ) from exc
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        EOFError,
+        http.client.HTTPException,
+        ValueError,
+        json.JSONDecodeError,
+        ET.ParseError,
+    ) as exc:
+        if cancellation and cancellation.cancelled:
+            raise MastRequestCancelled("Recherche MAST annulée.") from exc
         raise RuntimeError(f"Impossible de contacter MAST : {exc}") from exc
+    finally:
+        if cancellation and response is not None:
+            cancellation.detach_response(response)
 
     if isinstance(result, dict):
         if result.get("status") == "ERROR":
@@ -119,8 +154,12 @@ def mast_request(service, params):
     return result
 
 
-def resolve_target(target):
-    result = mast_request("Mast.Name.Lookup", {"input": target})
+def resolve_target(target, cancellation=None):
+    result = mast_request(
+        "Mast.Name.Lookup",
+        {"input": target},
+        cancellation=cancellation,
+    )
     if not result:
         raise ValueError(f"Cible inconnue dans MAST : {target}")
     item = result[0]
@@ -133,10 +172,11 @@ def resolve_target(target):
     )
 
 
-def search_observations(ra, dec, radius):
+def search_observations(ra, dec, radius, cancellation=None):
     return mast_request(
         "Mast.Caom.Cone",
         {"ra": ra, "dec": dec, "radius": radius},
+        cancellation=cancellation,
     )
 
 
@@ -144,26 +184,79 @@ def get_products(obsid):
     return mast_request("Mast.Caom.Products", {"obsid": obsid})
 
 
+def is_science_image_observation(obs):
+    if str(obs.get("dataproduct_type", "")).strip().upper() != "IMAGE":
+        return False
+    try:
+        calib_level = float(obs.get("calib_level"))
+    except (TypeError, ValueError):
+        return False
+    return calib_level.is_integer() and int(calib_level) in (2, 3)
+
+
 def is_fits_product(product):
     filename = str(product.get("productFilename", "")).lower()
-    return filename.endswith((".fits", ".fits.gz", ".fit", ".fit.gz"))
+    return filename.endswith((".fits", ".fits.gz"))
+
+
+def is_science_image_product(product):
+    return (
+        str(product.get("productType", "")).strip().upper() == "SCIENCE"
+        and is_fits_product(product)
+    )
+
+
+def preview_product_priority(product):
+    product_type = str(product.get("productType", "")).strip().upper()
+    try:
+        return MAST_PREVIEW_TYPES.index(product_type)
+    except ValueError:
+        return len(MAST_PREVIEW_TYPES)
+
+
+def is_preview_product(product):
+    return (
+        str(product.get("productType", "")).strip().upper() in MAST_PREVIEW_TYPES
+        and str(product.get("productFilename", "")).lower().endswith(
+            (".jpg", ".jpeg", ".png")
+        )
+    )
+
+
+def product_preview_url(product):
+    data_uri = str(product.get("dataURI") or "")
+    try:
+        parsed_uri = urllib.parse.urlsplit(data_uri)
+    except ValueError:
+        return ""
+    if (
+        parsed_uri.scheme.lower() != "mast"
+        or parsed_uri.netloc
+        or "/product/" not in parsed_uri.path.lower()
+    ):
+        return ""
+    return (
+        f"{MAST_DOWNLOAD}?uri="
+        f"{urllib.parse.quote(data_uri, safe='')}"
+    )
 
 
 def is_recommended(product):
-    filename = str(product.get("productFilename", "")).lower()
-    collection = str(product.get("_mission", "")).upper()
-    if "HUBBLE" in collection:
-        collection = "HST"
-    mission = next(
-        (name for name in IMAGE_PRODUCTS if name.upper() in collection),
-        None,
+    return product_preference_score(product) > 0
+
+
+def product_preference_score(product):
+    return product_type_score(
+        product.get("_mission"),
+        product.get("productFilename"),
     )
-    if mission:
-        return any(
-            pattern.lower() in filename
-            for pattern in IMAGE_PRODUCTS[mission]
-        )
-    return any(token in filename for token in ("_i2d", "_drz", "_drc", "_sci", "_cal"))
+
+
+def observation_instrument_score(obs):
+    return instrument_score(
+        obs.get("obs_collection"),
+        obs.get("instrument_name"),
+    )
 
 def mission_matches(obs, mission):
     if mission == "Toutes":
@@ -171,20 +264,7 @@ def mission_matches(obs, mission):
 
     collection = str(obs.get("obs_collection", "")).upper()
 
-    aliases = {
-        "JWST": ("JWST",),
-        "Roman": ("ROMAN", "NANCY GRACE ROMAN"),
-        "HST": ("HST", "HUBBLE"),
-        "Euclid": ("EUCLID",),
-        "Spitzer": ("SPITZER",),
-        "GALEX": ("GALEX",),
-        "XMM": ("XMM",),
-        "Chandra": ("CHANDRA",),
-        "TESS": ("TESS",),
-        "Kepler": ("KEPLER",),
-    }
-
-    return any(alias in collection for alias in aliases.get(mission, (mission.upper(),)))
+    return telescope_key(collection) == telescope_key(mission)
 
 def safe_name(value):
     value = re.sub(r"[^\w.-]+", "_", str(value).strip(), flags=re.UNICODE)
@@ -240,6 +320,25 @@ def fetch_preview_image(preview_url):
     if not image_data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
         raise RuntimeError("MAST n’a pas retourné une image JPEG ou PNG valide.")
     return image_data
+
+
+def resize_preview_image(image_data, max_dimension=2048):
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(image_data)) as image:
+            image_format = image.format
+            image.thumbnail(
+                (max_dimension, max_dimension),
+                Image.Resampling.LANCZOS,
+            )
+            resized = BytesIO()
+            image.save(resized, format=image_format)
+    except (Image.DecompressionBombError, OSError, ValueError) as exc:
+        raise RuntimeError(f"Impossible de réduire l’aperçu MAST : {exc}") from exc
+    return resized.getvalue()
 
 
 def validate_fits(path, expected_size=None):

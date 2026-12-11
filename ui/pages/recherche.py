@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 
 import pandas as pd
 import streamlit as st
@@ -9,16 +10,24 @@ import streamlit as st
 from core.mast import (
     DEFAULT_DOWNLOAD_DIR,
     MISSIONS,
+    MastRequestCancellation,
+    MastRequestCancelled,
     download_product,
     fetch_preview_image,
     get_obsid,
     get_products,
-    is_fits_product,
-    is_recommended,
+    is_preview_product,
+    is_science_image_observation,
+    is_science_image_product,
     mission_matches,
+    observation_instrument_score,
     observation_preview_url,
     product_size,
+    product_preference_score,
+    preview_product_priority,
+    product_preview_url,
     resolve_target,
+    resize_preview_image,
     safe_name,
     search_observations,
 )
@@ -26,7 +35,91 @@ from core.mast import (
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_preview_image(preview_url):
-    return fetch_preview_image(preview_url)
+    return resize_preview_image(fetch_preview_image(preview_url))
+
+
+def run_mast_search(job):
+    cancellation = job["cancellation"]
+    try:
+        target_value = job["target"].strip()
+        if not target_value:
+            raise ValueError("Saisissez un nom de cible ou des coordonnées.")
+        if "," in target_value:
+            parts = target_value.split(",")
+            if len(parts) != 2:
+                raise ValueError("Coordonnées attendues sous la forme RA, DEC.")
+            ra, dec = (float(part.strip()) for part in parts)
+            if not 0 <= ra < 360 or not -90 <= dec <= 90:
+                raise ValueError("RA doit être entre 0 et 360° et DEC entre -90 et 90°.")
+            canonical = target_value
+        else:
+            ra, dec, canonical = resolve_target(
+                target_value,
+                cancellation=cancellation,
+            )
+        observations = search_observations(
+            ra,
+            dec,
+            job["radius"],
+            cancellation=cancellation,
+        )
+        cancellation.check()
+        observations = [
+            obs for obs in observations
+            if mission_matches(obs, job["mission"])
+            and is_science_image_observation(obs)
+        ]
+        observations.sort(key=observation_instrument_score, reverse=True)
+        cancellation.check()
+        job["result"] = {
+            "canonical": canonical,
+            "observations": observations,
+        }
+        job["status"] = "completed"
+    except MastRequestCancelled:
+        job["status"] = "cancelled"
+    except (ValueError, RuntimeError) as exc:
+        job["error"] = str(exc)
+        job["status"] = "error"
+
+
+@st.fragment(run_every="1s")
+def render_mast_search_status():
+    job = st.session_state.get("mast_search_job")
+    if not job:
+        return
+
+    if job["status"] == "running":
+        if job["cancellation"].cancelled:
+            st.info("Annulation de la recherche MAST en cours…")
+        else:
+            st.info("Recherche de la cible et des observations MAST…")
+            if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
+                job["cancellation"].cancel()
+                st.info("Annulation demandée à MAST…")
+        return
+
+    st.session_state.pop("mast_search_job", None)
+    if job["status"] == "completed" and not job["cancellation"].cancelled:
+        observations = job["result"]["observations"]
+        st.session_state["observations"] = observations
+        st.session_state["canonical"] = job["result"]["canonical"]
+        st.session_state["target"] = job["target"]
+        st.session_state["download_root"] = job["download_root"]
+        st.session_state["products"] = []
+        st.session_state["previews"] = []
+        initial_preview = next(
+            (obs for obs in observations if observation_preview_url(obs)),
+            observations[0] if observations else None,
+        )
+        st.session_state["selected_observation_ids"] = (
+            [str(get_obsid(initial_preview))] if initial_preview else []
+        )
+    elif job["status"] == "cancelled" or job["cancellation"].cancelled:
+        st.session_state["mast_search_notice"] = "Recherche MAST annulée."
+    else:
+        st.session_state["mast_search_error"] = job["error"]
+    st.rerun()
 
 
 def render():
@@ -67,41 +160,35 @@ def render():
         search_button = st.form_submit_button("🔍 Rechercher dans MAST", type="primary")
 
     if search_button:
+        previous_job = st.session_state.get("mast_search_job")
+        if previous_job:
+            previous_job["cancellation"].cancel()
         st.session_state["observations"] = []
         st.session_state["products"] = []
+        st.session_state["previews"] = []
         st.session_state.pop("observation_editor", None)
         st.session_state.pop("target", None)
-        try:
-            target_value = target_input.strip()
-            if not target_value:
-                raise ValueError("Saisissez un nom de cible ou des coordonnées.")
-            with st.spinner("Recherche de la cible et des observations MAST…"):
-                if "," in target_value:
-                    parts = target_value.split(",")
-                    if len(parts) != 2:
-                        raise ValueError("Coordonnées attendues sous la forme RA, DEC.")
-                    ra, dec = (float(part.strip()) for part in parts)
-                    if not 0 <= ra < 360 or not -90 <= dec <= 90:
-                        raise ValueError("RA doit être entre 0 et 360° et DEC entre -90 et 90°.")
-                    canonical = target_value
-                else:
-                    ra, dec, canonical = resolve_target(target_value)
-                observations = search_observations(ra, dec, radius)
-                observations = [obs for obs in observations if mission_matches(obs, mission)]
-                st.session_state["observations"] = observations
-                st.session_state["canonical"] = canonical
-                st.session_state["target"] = target_value
-                st.session_state["download_root"] = download_root
-                st.session_state["products"] = []
-                initial_preview = next(
-                    (obs for obs in observations if observation_preview_url(obs)),
-                    observations[0] if observations else None,
-                )
-                st.session_state["selected_observation_ids"] = (
-                    [str(get_obsid(initial_preview))] if initial_preview else []
-                )
-        except (ValueError, RuntimeError) as exc:
-            st.error(f"Erreur de recherche : {exc}")
+        st.session_state.pop("mast_search_error", None)
+        st.session_state.pop("mast_search_notice", None)
+        job = {
+            "cancellation": MastRequestCancellation(),
+            "download_root": download_root,
+            "mission": mission,
+            "radius": radius,
+            "status": "running",
+            "target": target_input,
+        }
+        st.session_state["mast_search_job"] = job
+        threading.Thread(target=run_mast_search, args=(job,), daemon=True).start()
+
+    if st.session_state.get("mast_search_job"):
+        render_mast_search_status()
+    search_error = st.session_state.pop("mast_search_error", None)
+    if search_error:
+        st.error(f"Erreur de recherche : {search_error}")
+    search_notice = st.session_state.pop("mast_search_notice", None)
+    if search_notice:
+        st.warning(search_notice)
 
     observations = st.session_state.get("observations", [])
     if st.session_state.get("target"):
@@ -126,6 +213,7 @@ def render():
                 "Cible": obs.get("target_name", ""),
                 "Mission": obs.get("obs_collection", ""),
                 "Instrument": obs.get("instrument_name", ""),
+                "Score caméra": observation_instrument_score(obs),
                 "Date": date,
                 "Filtres": obs.get("filters", ""),
                 "Type": obs.get("dataproduct_type", ""),
@@ -146,7 +234,7 @@ def render():
                 num_rows="fixed",
                 disabled=[
                     "obsid", "Cible", "Mission", "Instrument", "Date",
-                    "Filtres", "Type", "Couverture",
+                    "Score caméra", "Filtres", "Type", "Couverture",
                 ],
                 column_config={
                     "Explorer": st.column_config.CheckboxColumn(
@@ -194,38 +282,85 @@ def render():
                 st.warning("Sélectionnez au moins une observation.")
             else:
                 loaded = []
+                previews = []
                 try:
                     with st.spinner("Récupération des produits MAST…"):
                         for obsid in selected_ids:
                             obs = id_to_obs[obsid]
-                            for product in get_products(obsid):
-                                if is_fits_product(product):
+                            products_for_observation = get_products(obsid)
+                            observation_previews = [
+                                product for product in products_for_observation
+                                if is_preview_product(product)
+                                and product_preview_url(product)
+                            ]
+                            observation_previews.sort(key=preview_product_priority)
+                            preview_url = (
+                                product_preview_url(observation_previews[0])
+                                if observation_previews else observation_preview_url(obs)
+                            )
+                            if preview_url:
+                                previews.append({
+                                    "_preview_url": preview_url,
+                                    "_obsid": obsid,
+                                    "_target": obs.get("target_name", "Cible inconnue"),
+                                    "_mission": obs.get("obs_collection", "Mission inconnue"),
+                                    "_filters": obs.get("filters", ""),
+                                })
+                            for product in products_for_observation:
+                                if is_science_image_product(product):
                                     loaded.append({
                                         **product,
                                         "_obsid": obsid,
                                         "_mission": obs.get("obs_collection", "MAST"),
                                         "_filters": obs.get("filters", ""),
                                     })
-                    loaded.sort(key=lambda product: not is_recommended(product))
+                    loaded.sort(key=product_preference_score, reverse=True)
                     st.session_state["products"] = loaded
+                    st.session_state["previews"] = previews
                     st.session_state["products_key"] = ",".join(selected_ids)
                 except RuntimeError as exc:
                     st.error(f"Erreur de récupération des produits : {exc}")
 
+    previews = st.session_state.get("previews", [])
+    if previews:
+        st.subheader("Galerie des previews")
+        st.caption(
+            "Les previews sont des aperçus légers associés aux observations ; "
+            "ils sont séparés des fichiers FITS scientifiques."
+        )
+        preview_columns = st.columns(3)
+        for index, preview in enumerate(previews):
+            with preview_columns[index % len(preview_columns)]:
+                st.caption(
+                    f"{preview['_target']} · {preview['_mission']} · "
+                    f"Observation {preview['_obsid']} · "
+                    f"Filtres : {preview['_filters'] or 'Non renseignés'}"
+                )
+                try:
+                    st.image(
+                        cached_preview_image(preview["_preview_url"]),
+                        width="stretch",
+                    )
+                except (RuntimeError, ValueError) as exc:
+                    st.error(f"Impossible d’afficher l’aperçu : {exc}")
+
     products = st.session_state.get("products", [])
     if products:
-        st.subheader("Produits FITS disponibles")
+        st.subheader("Images scientifiques FITS disponibles")
         st.caption(
-            "Les produits correspondant aux priorités définies pour chaque mission "
-            "sont affichés en premier et présélectionnés."
+            "Seuls les produits SCIENCE au format FITS des observations IMAGE "
+            "de niveau de calibration 2 ou 3 sont affichés. Le score indique "
+            "une préférence de fichier configurable dans core/dictionary.py ; "
+            "les produits ayant un score supérieur à zéro sont présélectionnés."
         )
         product_rows = [{
-            "Télécharger": is_recommended(product),
+            "Télécharger": product_preference_score(product) > 0,
             "Observation": product.get("_obsid", ""),
             "Mission": product.get("_mission", ""),
             "Filtres utilisés": product.get("_filters") or "Non renseignés",
             "Nom": product.get("productFilename", ""),
             "Type": product.get("productType", ""),
+            "Score": product_preference_score(product),
             "Taille (Mo)": round(product_size(product) / 1_000_000, 2),
             "Produit": product.get("productSubGroupDescription", ""),
         } for product in products]
@@ -238,13 +373,17 @@ def render():
             num_rows="fixed",
             disabled=[
                 "Observation", "Mission", "Filtres utilisés", "Nom",
-                "Type", "Taille (Mo)", "Produit",
+                "Type", "Score", "Taille (Mo)", "Produit",
             ],
             column_config={
                 "Télécharger": st.column_config.CheckboxColumn(
                     "Télécharger", help="Cocher les fichiers à télécharger."
                 ),
                 "Nom": st.column_config.TextColumn("Nom du produit", width="large"),
+                "Score": st.column_config.NumberColumn(
+                    "Score",
+                    help="Score de préférence défini par mission dans core/dictionary.py.",
+                ),
             },
         )
         selected_indices = [
