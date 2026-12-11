@@ -1,0 +1,4 @@
+{
+    "siril_path": "/usr/bin/flatpak",
+    "siril_args": ["run", "--command=siril", "org.siril.Siril"]
+}

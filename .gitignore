@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+ENV/
+
+# Streamlit secrets and local configuration
+.streamlit/secrets.toml
+.streamlit/user_settings.json
+.streamlit/*.tmp
+.env
+.env.*
+!.env.example
+
+# Locally stored AI models
+models/
+modeles/
+*.gguf
+*.safetensors
+
+# Logs and operating system files
+*.log
+.DS_Store
+Thumbs.db
+
+# Lanceur
+lancer.sh
