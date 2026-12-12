@@ -18,10 +18,11 @@ from core.mast import (
     get_products,
     is_preview_product,
     is_science_image_observation,
-    is_science_image_product,
     mission_matches,
     observation_instrument_score,
     observation_preview_url,
+    prepare_science_image_product,
+    product_quality_score,
     product_size,
     product_preference_score,
     preview_product_priority,
@@ -36,6 +37,41 @@ from core.mast import (
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_preview_image(preview_url):
     return resize_preview_image(fetch_preview_image(preview_url))
+
+
+def save_observation_selections():
+    editor_state = st.session_state["observation_editor"]
+    edited_rows = editor_state.get("edited_rows", {})
+    selected_ids = set(st.session_state.get("selected_observation_ids", []))
+    preview_index = st.session_state.get("preview_observation_index", 0)
+    observations = st.session_state["observations"]
+
+    for row_index, changes in edited_rows.items():
+        index = int(row_index)
+        observation_id = str(get_obsid(observations[index]))
+        download_value = changes.get(
+            "Télécharger",
+            changes.get("0", changes.get(0)),
+        )
+        preview_value = changes.get(
+            "Prévisualiser",
+            changes.get("1", changes.get(1)),
+        )
+        if download_value is not None:
+            if download_value:
+                selected_ids.add(observation_id)
+            else:
+                selected_ids.discard(observation_id)
+        if preview_value:
+            preview_index = index
+
+    st.session_state["selected_observation_ids"] = [
+        str(get_obsid(obs))
+        for obs in observations
+        if str(get_obsid(obs)) in selected_ids
+    ]
+    st.session_state["preview_observation_index"] = preview_index
+    st.session_state.pop("observation_editor", None)
 
 
 def run_mast_search(job):
@@ -108,13 +144,8 @@ def render_mast_search_status():
         st.session_state["download_root"] = job["download_root"]
         st.session_state["products"] = []
         st.session_state["previews"] = []
-        initial_preview = next(
-            (obs for obs in observations if observation_preview_url(obs)),
-            observations[0] if observations else None,
-        )
-        st.session_state["selected_observation_ids"] = (
-            [str(get_obsid(initial_preview))] if initial_preview else []
-        )
+        st.session_state["selected_observation_ids"] = []
+        st.session_state["preview_observation_index"] = 0
     elif job["status"] == "cancelled" or job["cancellation"].cancelled:
         st.session_state["mast_search_notice"] = "Recherche MAST annulée."
     else:
@@ -167,6 +198,8 @@ def render():
         st.session_state["products"] = []
         st.session_state["previews"] = []
         st.session_state.pop("observation_editor", None)
+        st.session_state.pop("observation_table", None)
+        st.session_state.pop("preview_observation_index", None)
         st.session_state.pop("target", None)
         st.session_state.pop("mast_search_error", None)
         st.session_state.pop("mast_search_notice", None)
@@ -200,15 +233,20 @@ def render():
 
     if observations:
         rows = []
-        for obs in observations:
+        preview_index = st.session_state.get("preview_observation_index", 0)
+        if not 0 <= preview_index < len(observations):
+            preview_index = 0
+            st.session_state["preview_observation_index"] = preview_index
+        for index, obs in enumerate(observations):
             mjd = obs.get("t_min")
             try:
                 date = (datetime(1858, 11, 17) + timedelta(days=float(mjd))).date().isoformat()
             except (TypeError, ValueError, OverflowError):
                 date = ""
             rows.append({
-                "Explorer": str(get_obsid(obs))
+                "Télécharger": str(get_obsid(obs))
                 in st.session_state.get("selected_observation_ids", []),
+                "Prévisualiser": index == preview_index,
                 "obsid": str(get_obsid(obs)),
                 "Cible": obs.get("target_name", ""),
                 "Mission": obs.get("obs_collection", ""),
@@ -221,12 +259,12 @@ def render():
             })
         id_to_obs = {str(get_obsid(obs)): obs for obs in observations}
         st.caption(
-            "Cochez une ou plusieurs lignes dans la colonne « Explorer » ; "
-            "l’aperçu de la première ligne cochée apparaît à droite."
+            "Cochez une ou plusieurs observations pour charger leurs produits FITS. "
+            "La colonne « Prévisualiser » n’autorise qu’une seule observation."
         )
         observation_col, preview_col = st.columns([3, 2], gap="large")
         with observation_col:
-            edited_observations = st.data_editor(
+            st.data_editor(
                 pd.DataFrame(rows),
                 key="observation_editor",
                 width="stretch",
@@ -237,49 +275,47 @@ def render():
                     "Score caméra", "Filtres", "Type", "Couverture",
                 ],
                 column_config={
-                    "Explorer": st.column_config.CheckboxColumn(
-                        "Explorer",
-                        help="Cochez les observations dont vous voulez charger les produits FITS.",
+                    "Télécharger": st.column_config.CheckboxColumn(
+                        "Télécharger",
+                        help=(
+                            "Inclure les produits de cette observation parmi "
+                            "ceux à sélectionner pour le téléchargement."
+                        ),
+                    ),
+                    "Prévisualiser": st.column_config.CheckboxColumn(
+                        "Prévisualiser",
+                        help="Une seule observation peut être prévisualisée à la fois.",
                     ),
                 },
+                on_change=save_observation_selections,
             )
-        selected_ids = [
-            str(get_obsid(observations[index]))
-            for index, checked in enumerate(edited_observations["Explorer"].tolist())
-            if checked
-        ]
-        st.session_state["selected_observation_ids"] = selected_ids
+        selected_ids = st.session_state.get("selected_observation_ids", [])
+        preview_index = st.session_state.get("preview_observation_index", 0)
+        selected_id = str(get_obsid(observations[preview_index]))
         with preview_col:
             st.subheader("👁️ Aperçu MAST")
-            if selected_ids:
-                preview_observation = id_to_obs[selected_ids[0]]
-                preview_url = observation_preview_url(preview_observation)
-                st.caption(
-                    f"{preview_observation.get('target_name', 'Cible inconnue')} · "
-                    f"{preview_observation.get('obs_collection', 'Mission inconnue')} · "
-                    f"Filtres : {preview_observation.get('filters') or 'Non renseignés'}"
-                )
-                if preview_url:
-                    try:
-                        preview_image = cached_preview_image(preview_url)
-                        st.image(
-                            preview_image,
-                            caption=f"Aperçu de l’observation {selected_ids[0]}",
-                            width="stretch",
-                        )
-                    except (RuntimeError, ValueError) as exc:
-                        st.error(f"Impossible d’afficher l’aperçu : {exc}")
-                else:
-                    st.info("Aucun aperçu JPEG MAST n’est disponible pour cette observation.")
-                if len(selected_ids) > 1:
-                    st.caption(
-                        "L’aperçu affiche la première observation cochée dans le tableau."
+            preview_observation = id_to_obs[selected_id]
+            preview_url = observation_preview_url(preview_observation)
+            st.caption(
+                f"{preview_observation.get('target_name', 'Cible inconnue')} · "
+                f"{preview_observation.get('obs_collection', 'Mission inconnue')} · "
+                f"Filtres : {preview_observation.get('filters') or 'Non renseignés'}"
+            )
+            if preview_url:
+                try:
+                    preview_image = cached_preview_image(preview_url)
+                    st.image(
+                        preview_image,
+                        caption=f"Aperçu de l’observation {selected_id}",
+                        width="stretch",
                     )
+                except (RuntimeError, ValueError) as exc:
+                    st.error(f"Impossible d’afficher l’aperçu : {exc}")
             else:
-                st.info("Cochez une observation dans le tableau pour afficher son aperçu.")
-        if st.button("📦 Charger les produits FITS des observations sélectionnées"):
+                st.info("Aucun aperçu JPEG MAST n’est disponible pour cette observation.")
+        if st.button("📦 Charger les produits FITS des observations cochées"):
             if not selected_ids:
-                st.warning("Sélectionnez au moins une observation.")
+                st.warning("Cochez au moins une observation.")
             else:
                 loaded = []
                 previews = []
@@ -307,14 +343,24 @@ def render():
                                     "_filters": obs.get("filters", ""),
                                 })
                             for product in products_for_observation:
-                                if is_science_image_product(product):
+                                image_product = prepare_science_image_product(
+                                    product,
+                                    obs,
+                                )
+                                if image_product is not None:
                                     loaded.append({
-                                        **product,
+                                        **image_product,
                                         "_obsid": obsid,
                                         "_mission": obs.get("obs_collection", "MAST"),
                                         "_filters": obs.get("filters", ""),
                                     })
-                    loaded.sort(key=product_preference_score, reverse=True)
+                    loaded.sort(
+                        key=lambda product: (
+                            product_quality_score(product),
+                            product_preference_score(product),
+                        ),
+                        reverse=True,
+                    )
                     st.session_state["products"] = loaded
                     st.session_state["previews"] = previews
                     st.session_state["products_key"] = ",".join(selected_ids)
@@ -348,10 +394,10 @@ def render():
     if products:
         st.subheader("Images scientifiques FITS disponibles")
         st.caption(
-            "Seuls les produits SCIENCE au format FITS des observations IMAGE "
-            "de niveau de calibration 2 ou 3 sont affichés. Le score indique "
-            "une préférence de fichier configurable dans core/dictionary.py ; "
-            "les produits ayant un score supérieur à zéro sont présélectionnés."
+            "Seuls les produits SCIENCE FITS adaptés à l’imagerie astronomique "
+            "sont affichés. Le score qualité les classe pour la photo et les "
+            "mosaïques ; la préférence fichier configurable dans "
+            "core/dictionary.py détermine les produits présélectionnés."
         )
         product_rows = [{
             "Télécharger": product_preference_score(product) > 0,
@@ -360,7 +406,8 @@ def render():
             "Filtres utilisés": product.get("_filters") or "Non renseignés",
             "Nom": product.get("productFilename", ""),
             "Type": product.get("productType", ""),
-            "Score": product_preference_score(product),
+            "Score qualité": product_quality_score(product),
+            "Préférence fichier": product_preference_score(product),
             "Taille (Mo)": round(product_size(product) / 1_000_000, 2),
             "Produit": product.get("productSubGroupDescription", ""),
         } for product in products]
@@ -373,15 +420,20 @@ def render():
             num_rows="fixed",
             disabled=[
                 "Observation", "Mission", "Filtres utilisés", "Nom",
-                "Type", "Score", "Taille (Mo)", "Produit",
+                "Type", "Score qualité", "Préférence fichier", "Taille (Mo)",
+                "Produit",
             ],
             column_config={
                 "Télécharger": st.column_config.CheckboxColumn(
                     "Télécharger", help="Cocher les fichiers à télécharger."
                 ),
                 "Nom": st.column_config.TextColumn("Nom du produit", width="large"),
-                "Score": st.column_config.NumberColumn(
-                    "Score",
+                "Score qualité": st.column_config.NumberColumn(
+                    "Score qualité",
+                    help="Classement photo/mosaïque calculé dans core/dictionary.py.",
+                ),
+                "Préférence fichier": st.column_config.NumberColumn(
+                    "Préférence fichier",
                     help="Score de préférence défini par mission dans core/dictionary.py.",
                 ),
             },

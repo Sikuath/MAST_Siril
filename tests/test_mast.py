@@ -15,6 +15,8 @@ from core.mast import (
     is_science_image_product,
     mast_request,
     observation_instrument_score,
+    prepare_science_image_product,
+    product_quality_score,
     preview_product_priority,
     product_preference_score,
     product_preview_url,
@@ -95,6 +97,27 @@ class MastProductTests(unittest.TestCase):
             "productType": "SCIENCE",
             "productFilename": "observation.fit",
         }))
+
+    def test_photo_product_pipeline_filters_and_scores_products(self):
+        observation = {
+            "obs_collection": "JWST",
+            "dataproduct_type": "IMAGE",
+            "calib_level": 3,
+            "instrument_name": "NIRCAM",
+        }
+        mosaic = prepare_science_image_product({
+            "productType": "SCIENCE",
+            "productFilename": "jwst_nircam_f090w_i2d.fits",
+        }, observation)
+        spectrum = prepare_science_image_product({
+            "productType": "SCIENCE",
+            "productFilename": "jwst_nircam_x1d.fits",
+        }, observation)
+
+        self.assertIsNotNone(mosaic)
+        self.assertEqual(mosaic["obs_collection"], "JWST")
+        self.assertEqual(product_quality_score(mosaic), 100)
+        self.assertIsNone(spectrum)
 
     def test_preview_products_are_ranked_and_use_mast_download_uri(self):
         preview = {

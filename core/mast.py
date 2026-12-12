@@ -13,6 +13,8 @@ from core.dictionary import (
     FILE_TYPE_SCORES,
     MISSION_ALIASES,
     instrument_score,
+    is_imaging_product,
+    product_quality_score,
     product_type_score,
     telescope_key,
 )
@@ -204,6 +206,25 @@ def is_science_image_product(product):
         str(product.get("productType", "")).strip().upper() == "SCIENCE"
         and is_fits_product(product)
     )
+
+
+def prepare_science_image_product(product, observation):
+    enriched_product = dict(product)
+    for field in (
+        "obs_collection",
+        "dataproduct_type",
+        "calib_level",
+        "instrument_name",
+    ):
+        if enriched_product.get(field) in (None, ""):
+            enriched_product[field] = observation.get(field)
+
+    if (
+        not is_science_image_product(enriched_product)
+        or not is_imaging_product(enriched_product)
+    ):
+        return None
+    return enriched_product
 
 
 def preview_product_priority(product):
