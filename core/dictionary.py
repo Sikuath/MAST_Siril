@@ -1,3 +1,6 @@
+from telescope.JWST import download_JWST
+
+
 HST_INSTRUMENTS = {
     "ACS": {
         "priority": 1,
@@ -38,35 +41,7 @@ HST_INSTRUMENTS = {
 }
 
 TELESCOPE_INSTRUMENTS = {
-    "JWST": {
-    "NIRCAM": {
-        "priority": 1,
-        "detectors": {
-            "NRCA1": 100,
-            "NRCA2": 100,
-            "NRCA3": 100,
-            "NRCA4": 100,
-            "NRCB1": 100,
-            "NRCB2": 100,
-            "NRCB3": 100,
-            "NRCB4": 100,
-            "NRCALONG": 100,
-            "NRCBLONG": 100,
-        },
-    },
-    "MIRI": {
-        "priority": 2,
-        "detectors": {
-            "MIRIMAGE": 100,
-        },
-    },
-    "NIRISS": {
-        "priority": 3,
-        "detectors": {
-            "NIS": 100,
-        },
-    },
-},
+    "JWST": download_JWST.INSTRUMENTS,
     "Roman": {
         "WFI": {
             "priority": 1,
@@ -120,10 +95,7 @@ TELESCOPE_INSTRUMENTS = {
 
 # Each entry is (filename substring, preference score); larger scores rank first.
 FILE_TYPE_SCORES = {
-    "JWST": (
-        ("_i2d.fits", 100),
-        ("_cal.fits", 85),
-    ),
+    "JWST": download_JWST.FILE_TYPE_SCORES,
     "Roman": (
         ("mosaic", 100),
         ("coadd", 95),
@@ -392,17 +364,7 @@ def is_imaging_product(product):
         return dataproduct_type == "IMAGE"
 
     elif mission == "JWST":
-
-        # Produits d'imagerie combinée
-        if filename.endswith("_i2d.fits"):
-            return True
-
-        # Images calibrées individuelles
-        if filename.endswith("_cal.fits"):
-            return dataproduct_type == "IMAGE"
-
-        # Rejeter les autres produits JWST
-        return False
+        return download_JWST.is_imaging_product(filename, dataproduct_type)
 
     elif mission == "Roman":
 
@@ -498,10 +460,7 @@ def product_quality_score(product):
 
     # JWST
     if mission == "JWST":
-        if filename.endswith("_i2d.fits"):
-            return 100
-        if filename.endswith("_cal.fits"):
-            return 70
+        return download_JWST.product_quality_score(filename)
 
     # Hubble
     elif mission == "HST":

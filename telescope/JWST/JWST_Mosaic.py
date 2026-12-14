@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+
+import argparse
+import re
+import sys
+import warnings
+from pathlib import Path
+from collections import defaultdict
+
+import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
+from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from reproject import reproject_interp
+
+
+# ---------------------------------------------------------
+# CONFIGURATION
+# ---------------------------------------------------------
+
+# Pour cette première version, on ne traite que les produits
+# JWST de niveau 3 (_i2d).
+JWST_SUFFIX = "_i2d.fits"
+
+# Produits spectroscopiques à écarter.
+EXCLUDED_MODES = (
+    "WFSS",
+    "GRISM",
+    "MRS",
+    "TSGRISM",
+    "SOSS",
+)
+
+# ---------------------------------------------------------
+# OUTILS
+# ---------------------------------------------------------
+
+
+def get_header_value(primary, science, keyword, default="UNKNOWN"):
+    """Recherche une information dans les en-têtes FITS."""
+
+    value = science.get(keyword)
+
+    if value in (None, ""):
+        value = primary.get(keyword)
+
+    if value in (None, ""):
+        return default
+
+    return str(value).strip()
+
+
+def clean_name(value):
+    """Transforme une valeur en nom de fichier exploitable."""
+
+    value = str(value).strip()
+    value = re.sub(r"[^a-zA-Z0-9_-]+", "_", value)
+
+    return value.strip("_") or "UNKNOWN"
+
+
+def load_jwst_image(filename):
+    """Charge une image JWST et vérifie son WCS."""
+
+    try:
+        with fits.open(filename, memmap=False) as hdul:
+
+            primary = hdul[0].header
+
+            # Recherche de l'extension scientifique.
+            if "SCI" in hdul:
+                science = hdul["SCI"]
+            else:
+                science = hdul[0]
+
+            if science.data is None:
+                return None, "Aucune donnée scientifique"
+
+            data = np.asarray(science.data)
+
+            if data.ndim != 2:
+                return None, f"Image non 2D ({data.ndim} dimensions)"
+
+            # Récupération du WCS.
+            wcs = WCS(science.header).celestial
+
+            if not wcs.has_celestial:
+                return None, "WCS céleste absent"
+
+            if wcs.pixel_n_dim != 2:
+                return None, "WCS non compatible avec une image 2D"
+
+            if not np.any(np.isfinite(data)):
+                return None, "Image vide ou valeurs invalides"
+
+            # Métadonnées nécessaires au regroupement.
+            metadata = {
+                "target": get_header_value(
+                    primary, science.header, "TARGNAME"
+                ),
+                "instrument": get_header_value(
+                    primary, science.header, "INSTRUME"
+                ),
+                "filter": get_header_value(
+                    primary, science.header, "FILTER"
+                ),
+                "exp_type": get_header_value(
+                    primary, science.header, "EXP_TYPE"
+                ),
+                "unit": get_header_value(
+                    primary, science.header, "BUNIT"
+                ),
+                "telescope": get_header_value(
+                    primary, science.header, "TELESCOP"
+                ),
+            }
+
+            # Exclusion des modes spectroscopiques.
+            mode = metadata["exp_type"].upper()
+
+            if any(item in mode for item in EXCLUDED_MODES):
+                return None, f"Mode non photographique : {mode}"
+
+            # Copie en mémoire pour fermer proprement le FITS.
+            data = data.astype(np.float32)
+
+            return {
+                "data": data,
+                "wcs": wcs,
+                "metadata": metadata,
+                "filename": filename,
+            }, None
+
+    except Exception as error:
+        return None, str(error)
+
+
+# ---------------------------------------------------------
+# DÉTECTION DES IMAGES
+# ---------------------------------------------------------
+
+
+def discover_images(folder):
+
+    print("\nRecherche des images JWST...")
+
+    files = sorted(
+        path for path in folder.rglob("*")
+        if path.is_file()
+        and path.name.lower().endswith(JWST_SUFFIX)
+    )
+
+    print(f"{len(files)} fichier(s) _i2d détecté(s).")
+
+    groups = defaultdict(list)
+
+    ignored = []
+
+    for index, filename in enumerate(files, 1):
+
+        print(
+            f"[{index}/{len(files)}] "
+            f"{filename.name}",
+            end=" "
+        )
+
+        image, error = load_jwst_image(filename)
+
+        if image is None:
+            print("-> IGNORÉ")
+            ignored.append((filename, error))
+            continue
+
+        metadata = image["metadata"]
+
+        # Une mosaïque par cible, instrument, filtre,
+        # mode d'observation et unité physique.
+        key = (
+            metadata["target"],
+            metadata["instrument"],
+            metadata["filter"],
+            metadata["exp_type"],
+            metadata["unit"],
+        )
+
+        groups[key].append(image)
+
+        print("-> OK")
+
+    return groups, ignored
+
+
+# ---------------------------------------------------------
+# CRÉATION DES MOSAÏQUES
+# ---------------------------------------------------------
+
+
+def create_mosaic(images, metadata, output_folder):
+
+    target, instrument, filter_name, exp_type, unit = metadata
+
+    print("\n----------------------------------------")
+    print(f"Cible      : {target}")
+    print(f"Instrument : {instrument}")
+    print(f"Filtre     : {filter_name}")
+    print(f"Mode       : {exp_type}")
+    print(f"Images     : {len(images)}")
+    print("----------------------------------------")
+
+    if len(images) < 1:
+        return False
+
+    inputs = [
+        (image["data"], image["wcs"])
+        for image in images
+    ]
+
+    try:
+
+        print("Calcul de la grille céleste commune...")
+
+        wcs_out, shape_out = find_optimal_celestial_wcs(
+            inputs,
+            auto_rotate=True
+        )
+
+        print(f"Dimensions : {shape_out}")
+
+        print("Reprojection et assemblage...")
+
+        mosaic, footprint = reproject_and_coadd(
+            inputs,
+            wcs_out,
+            shape_out=shape_out,
+            reproject_function=reproject_interp,
+            combine_function="mean",
+        )
+
+        # Construction du nom de fichier.
+        filename = "_".join([
+            clean_name(target),
+            clean_name(instrument),
+            clean_name(filter_name),
+            "mosaic",
+        ])
+
+        output_file = output_folder / f"{filename}.fits"
+        footprint_file = output_folder / f"{filename}_footprint.fits"
+
+        # En-tête de la mosaïque.
+        header = wcs_out.to_header()
+
+        header["TELESCOP"] = "JWST"
+        header["OBJECT"] = target
+        header["INSTRUME"] = instrument
+        header["FILTER"] = filter_name
+        header["BUNIT"] = unit
+        header["NCOMBINE"] = len(images)
+
+        header.add_history(
+            "Mosaic generated automatically by MAST_Siril."
+        )
+
+        # Écriture des fichiers.
+        fits.PrimaryHDU(
+            data=mosaic.astype(np.float32),
+            header=header,
+        ).writeto(output_file, overwrite=True)
+
+        fits.PrimaryHDU(
+            data=footprint.astype(np.float32),
+            header=header,
+        ).writeto(footprint_file, overwrite=True)
+
+        print(f"Mosaïque créée : {output_file.name}")
+
+        return True
+
+    except Exception as error:
+
+        print(f"ERREUR pendant l'assemblage : {error}")
+
+        return False
+
+
+# ---------------------------------------------------------
+# PROGRAMME PRINCIPAL
+# ---------------------------------------------------------
+
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="Création automatique de mosaïques JWST."
+    )
+
+    parser.add_argument(
+        "folder",
+        help="Dossier contenant les images FITS JWST."
+    )
+
+    parser.add_argument(
+        "--output",
+        help="Dossier de sortie (facultatif)."
+    )
+
+    args = parser.parse_args()
+
+    source_folder = Path(args.folder).expanduser().resolve()
+
+    if not source_folder.is_dir():
+        print("ERREUR : dossier source introuvable.")
+        sys.exit(1)
+
+    output_folder = (
+        Path(args.output).expanduser().resolve()
+        if args.output
+        else source_folder / "MOSAICS"
+    )
+
+    output_folder.mkdir(parents=True, exist_ok=True)
+
+    print("\n========================================")
+    print("       MAST_Siril - AUTO MOSAIC")
+    print("========================================")
+
+    print(f"Dossier source : {source_folder}")
+    print(f"Dossier sortie : {output_folder}")
+
+    groups, ignored = discover_images(source_folder)
+
+    print(f"\nGroupes identifiés : {len(groups)}")
+
+    success = 0
+    failed = 0
+
+    for metadata, images in groups.items():
+
+        if create_mosaic(images, metadata, output_folder):
+            success += 1
+        else:
+            failed += 1
+
+    # Rapport final.
+    report_file = output_folder / "rapport.txt"
+
+    with open(report_file, "w", encoding="utf-8") as report:
+
+        report.write("MAST_Siril - RAPPORT DE MOSAÏQUES\n")
+        report.write("================================\n\n")
+
+        report.write(f"Dossier source : {source_folder}\n")
+        report.write(f"Groupes traités : {len(groups)}\n")
+        report.write(f"Mosaïques créées : {success}\n")
+        report.write(f"Échecs : {failed}\n\n")
+
+        report.write("FICHIERS IGNORÉS\n")
+        report.write("----------------\n")
+
+        for filename, reason in ignored:
+            report.write(f"{filename}\n")
+            report.write(f"  Raison : {reason}\n\n")
+
+    print("\n========================================")
+    print("           TRAITEMENT TERMINÉ")
+    print("========================================")
+    print(f"Mosaïques créées : {success}")
+    print(f"Échecs           : {failed}")
+    print(f"Images ignorées  : {len(ignored)}")
+    print(f"Rapport          : {report_file}")
+
+
+if __name__ == "__main__":
+    main()

@@ -15,9 +15,11 @@ et lancer des scripts Siril en mode console.
 - Galerie de previews MAST légères, distinctes des fichiers scientifiques.
 - Sélection et téléchargement des produits `SCIENCE` FITS des observations
   `IMAGE` de niveau de calibration 2 ou 3. Les fichiers sont classés par score
-  de préférence de leur mission et les produits scorés sont présélectionnés.
-- Référentiel des instruments/détecteurs et des scores de préférence des
-  fichiers dans [`core/dictionary.py`](./core/dictionary.py).
+  de préférence de leur mission et sont à sélectionner manuellement.
+- Règles de sélection JWST dans
+  [`telescope/JWST/download_JWST.py`](./telescope/JWST/download_JWST.py).
+  Les règles des autres missions restent dans
+  [`core/dictionary.py`](./core/dictionary.py).
 - Vérification des fichiers FITS téléchargés et organisation par cible, mission
   et identifiant d’observation.
 - Exécution en arrière-plan d’un script Siril `.ssf`, avec affichage de sa
@@ -29,8 +31,8 @@ et lancer des scripts Siril en mode console.
 - Siril 1.4.5 avec son exécutable console (`siril-cli`)
 - Une connexion Internet pour accéder aux services MAST
 
-L’application s’appuie sur Streamlit et pandas. Aucun fichier de dépendances
-n’est fourni pour le moment.
+L’application et le traitement des mosaïques utilisent les dépendances de
+[`requirements.txt`](./requirements.txt).
 
 ## Installation et démarrage
 
@@ -40,7 +42,7 @@ dépendances Python :
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install streamlit pandas
+python -m pip install -r requirements.txt
 ```
 
 Sous Windows, activez l’environnement avec `.venv\Scripts\activate`.
@@ -95,12 +97,36 @@ Dans **Recherche MAST** :
    souhaitées et téléchargez-les. Le score supérieur indique une préférence
    configurée pour la mission ; c’est une heuristique de classement, pas une
    mesure de qualité scientifique. Les previews ne sont pas les fichiers
-   scientifiques utilisés pour les mosaïques.
+   scientifiques utilisés pour les mosaïques. Pendant le téléchargement,
+   **Arrêter le téléchargement** interrompt la sélection : les fichiers déjà
+   terminés restent disponibles et le fichier partiel est supprimé. L'arrêt peut
+   prendre plusieurs secondes si MAST ne répond pas ; une connexion sans
+   réponse pendant 30 secondes est signalée comme une erreur.
 
 Par défaut, les fichiers sont enregistrés sous `~/Astro/MAST`, dans une
 arborescence `cible/mission/observation`. Le dossier de téléchargement peut être
 modifié dans le formulaire. Un produit déjà présent et valide n’est pas
 téléchargé à nouveau.
+
+La recherche et le téléchargement MAST utilisent le code commun à toutes les
+missions. Les critères JWST de choix des produits et les scores des instruments
+et des fichiers sont regroupés dans `telescope/JWST/download_JWST.py` ; les
+critères généraux restent communs. Les paramètres de recherche sont pour
+l'instant identiques pour les différentes missions.
+
+### Mosaïques JWST
+
+Le script autonome [`telescope/JWST/JWST_Mosaic.py`](./telescope/JWST/JWST_Mosaic.py)
+recherche récursivement les images JWST `_i2d.fits` dans un dossier et produit
+des mosaïques par cible, instrument, filtre, mode et unité :
+
+```bash
+python telescope/JWST/JWST_Mosaic.py ~/Astro/MAST
+```
+
+Il écrit les résultats et un rapport dans le sous-dossier `MOSAICS` ; l'option
+`--output` permet de choisir un autre dossier. Ce traitement est indépendant
+de l'interface et n'est pas lancé automatiquement après le téléchargement.
 
 ### Traitement Siril
 

@@ -43,6 +43,26 @@ class MastRequestCancelled(Exception):
     pass
 
 
+class DownloadCancelled(Exception):
+    pass
+
+
+class DownloadCancellation:
+    def __init__(self):
+        self._event = threading.Event()
+
+    @property
+    def cancelled(self):
+        return self._event.is_set()
+
+    def cancel(self):
+        self._event.set()
+
+    def check(self):
+        if self.cancelled:
+            raise DownloadCancelled("Téléchargement arrêté.")
+
+
 class MastRequestCancellation:
     def __init__(self):
         self._event = threading.Event()
@@ -362,7 +382,9 @@ def resize_preview_image(image_data, max_dimension=2048):
     return resized.getvalue()
 
 
-def validate_fits(path, expected_size=None):
+def validate_fits(path, expected_size=None, cancellation=None):
+    if cancellation:
+        cancellation.check()
     if not path.exists() or path.stat().st_size == 0:
         raise RuntimeError("Le fichier téléchargé est vide.")
     actual_size = path.stat().st_size
@@ -386,6 +408,8 @@ def validate_fits(path, expected_size=None):
                 for offset in range(0, len(header_blocks), 80)
             )
             while not header_complete and len(header_blocks) < 1024 * 1024:
+                if cancellation:
+                    cancellation.check()
                 block = source.read(2880)
                 if len(block) != 2880:
                     raise RuntimeError("En-tête FITS incomplet (carte END absente).")
@@ -398,7 +422,10 @@ def validate_fits(path, expected_size=None):
                 raise RuntimeError("En-tête FITS invalide ou trop volumineux.")
             if path.name.lower().endswith(".gz"):
                 while source.read(8 * 1024 * 1024):
-                    pass
+                    if cancellation:
+                        cancellation.check()
+            if cancellation:
+                cancellation.check()
     except (OSError, EOFError) as exc:
         raise RuntimeError(f"Fichier FITS/GZIP invalide ou incomplet : {exc}") from exc
 
@@ -410,7 +437,9 @@ def product_size(product):
         return 0
 
 
-def download_product(product, destination, progress_callback=None):
+def download_product(product, destination, progress_callback=None, cancellation=None):
+    if cancellation:
+        cancellation.check()
     data_uri = product.get("dataURI")
     if not data_uri:
         raise ValueError("dataURI manquant pour ce produit.")
@@ -425,7 +454,7 @@ def download_product(product, destination, progress_callback=None):
 
     if final_path.exists():
         try:
-            validate_fits(final_path, expected_size or None)
+            validate_fits(final_path, expected_size or None, cancellation)
             return "Déjà présent", final_path
         except RuntimeError as exc:
             raise RuntimeError(
@@ -437,13 +466,20 @@ def download_product(product, destination, progress_callback=None):
         headers={"User-Agent": f"MAST-Siril-Explorer/{APP_VERSION}"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=300) as response:
+        with urllib.request.urlopen(request, timeout=30 if cancellation else 300) as response:
+            if cancellation:
+                cancellation.check()
             response_size = int(response.headers.get("Content-Length", 0) or 0)
             total_size = response_size or expected_size
             received = 0
             with open(temp_path, "wb") as output:
                 while True:
-                    chunk = response.read(1024 * 1024)
+                    if cancellation:
+                        cancellation.check()
+                    read = getattr(response, "read1", response.read)
+                    chunk = read(1024 * 1024)
+                    if cancellation:
+                        cancellation.check()
                     if not chunk:
                         break
                     output.write(chunk)
@@ -456,10 +492,16 @@ def download_product(product, destination, progress_callback=None):
                     f"Téléchargement interrompu : {received} octets reçus, "
                     f"{response_size} attendus."
                 )
-            validate_fits(temp_path, expected_size or None)
+            validate_fits(temp_path, expected_size or None, cancellation)
+            if cancellation:
+                cancellation.check()
             temp_path.replace(final_path)
             return "Téléchargé", final_path
-    except Exception:
+    except Exception as exc:
         if temp_path.exists():
             temp_path.unlink()
+        if cancellation and cancellation.cancelled and isinstance(
+            exc, (TimeoutError, urllib.error.URLError, http.client.HTTPException)
+        ):
+            raise DownloadCancelled("Téléchargement arrêté.") from exc
         raise

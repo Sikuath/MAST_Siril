@@ -7,12 +7,12 @@ import threading
 import pandas as pd
 import streamlit as st
 
+from core.downloads import DownloadJob
 from core.mast import (
     DEFAULT_DOWNLOAD_DIR,
     MISSIONS,
     MastRequestCancellation,
     MastRequestCancelled,
-    download_product,
     fetch_preview_image,
     get_obsid,
     get_products,
@@ -29,7 +29,6 @@ from core.mast import (
     product_preview_url,
     resolve_target,
     resize_preview_image,
-    safe_name,
     search_observations,
 )
 
@@ -153,6 +152,55 @@ def render_mast_search_status():
     st.rerun()
 
 
+@st.fragment(run_every="1s")
+def render_download_controls(products, selected_indices, root, target):
+    job = st.session_state.get("download_job")
+    state = job.snapshot() if job else None
+    running = bool(state and state["status"] == "running")
+
+    if products and st.button(
+        "⬇️ Télécharger la sélection", type="primary", disabled=running
+    ):
+        if not selected_indices:
+            st.warning("Cochez au moins un produit.")
+        else:
+            job = DownloadJob(
+                [products[index] for index in selected_indices], root, target
+            )
+            st.session_state["download_job"] = job
+            threading.Thread(target=job.run, daemon=True).start()
+            state = job.snapshot()
+            running = state["status"] == "running"
+
+    if not job:
+        return
+
+    st.progress(state["progress"])
+    if running:
+        if job.cancellation.cancelled:
+            st.info("Arrêt du téléchargement en cours…")
+        else:
+            st.write(
+                f"**Téléchargement {state['count']}/{state['total']} :** "
+                f"{state['filename']}"
+            )
+            if st.button("⏹ Arrêter le téléchargement", key="cancel_download"):
+                job.cancel()
+                st.info("Arrêt demandé ; le fichier incomplet sera supprimé.")
+        return
+
+    if state["status"] == "cancelled":
+        st.warning("Téléchargement arrêté. Les fichiers déjà terminés sont conservés.")
+    elif state["status"] == "error" or state["errors"]:
+        st.error("Téléchargements terminés avec des erreurs.")
+    else:
+        st.success("Tous les fichiers sélectionnés sont vérifiés.")
+    st.write(f"{state['downloaded']} téléchargé(s), {state['skipped']} déjà présent(s).")
+    st.code(str(job.root))
+    for error in state["errors"]:
+        st.error(error)
+
+
 def render():
     st.title("🔭 MAST Siril Explorer")
     st.caption("Version 0.3 — exploration MAST et traitement Siril")
@@ -249,11 +297,11 @@ def render():
                 "Prévisualiser": index == preview_index,
                 "obsid": str(get_obsid(obs)),
                 "Cible": obs.get("target_name", ""),
-                "Mission": obs.get("obs_collection", ""),
-                "Instrument": obs.get("instrument_name", ""),
-                "Score caméra": observation_instrument_score(obs),
-                "Date": date,
                 "Filtres": obs.get("filters", ""),
+                "Instrument": obs.get("instrument_name", ""),
+                "Mission": obs.get("obs_collection", ""),
+                "Score caméra": observation_instrument_score(obs),
+                "Date": date,                
                 "Type": obs.get("dataproduct_type", ""),
                 "Couverture": obs.get("s_region", ""),
             })
@@ -391,25 +439,27 @@ def render():
                     st.error(f"Impossible d’afficher l’aperçu : {exc}")
 
     products = st.session_state.get("products", [])
+    selected_indices = []
     if products:
         st.subheader("Images scientifiques FITS disponibles")
         st.caption(
             "Seuls les produits SCIENCE FITS adaptés à l’imagerie astronomique "
             "sont affichés. Le score qualité les classe pour la photo et les "
-            "mosaïques ; la préférence fichier configurable dans "
-            "core/dictionary.py détermine les produits présélectionnés."
+            "mosaïques ; la préférence fichier indique les types privilégiés "
+            "par mission. Cochez les produits souhaités."
         )
         product_rows = [{
-            "Télécharger": product_preference_score(product) > 0,
-            "Observation": product.get("_obsid", ""),
-            "Mission": product.get("_mission", ""),
-            "Filtres utilisés": product.get("_filters") or "Non renseignés",
-            "Nom": product.get("productFilename", ""),
-            "Type": product.get("productType", ""),
-            "Score qualité": product_quality_score(product),
-            "Préférence fichier": product_preference_score(product),
-            "Taille (Mo)": round(product_size(product) / 1_000_000, 2),
+            "Télécharger": False,
             "Produit": product.get("productSubGroupDescription", ""),
+            "Observation": product.get("_obsid", ""),
+            "Préférence fichier": product_preference_score(product),
+            "Nom": product.get("productFilename", ""),
+            "Mission": product.get("_mission", ""),
+            "Filtres utilisés": product.get("_filters") or "Non renseignés",            
+            "Type": product.get("productType", ""),
+            "Score qualité": product_quality_score(product),            
+            "Taille (Mo)": round(product_size(product) / 1_000_000, 2),
+            
         } for product in products]
         editor_key = f"product_editor_{st.session_state.get('products_key', 'default')}"
         edited = st.data_editor(
@@ -430,11 +480,11 @@ def render():
                 "Nom": st.column_config.TextColumn("Nom du produit", width="large"),
                 "Score qualité": st.column_config.NumberColumn(
                     "Score qualité",
-                    help="Classement photo/mosaïque calculé dans core/dictionary.py.",
+                    help="Classement photo/mosaïque selon les règles de la mission.",
                 ),
                 "Préférence fichier": st.column_config.NumberColumn(
                     "Préférence fichier",
-                    help="Score de préférence défini par mission dans core/dictionary.py.",
+                    help="Score de préférence défini pour chaque mission.",
                 ),
             },
         )
@@ -442,50 +492,13 @@ def render():
             index for index, value in enumerate(edited["Télécharger"].tolist()) if value
         ]
         st.write(f"{len(selected_indices)} produit(s) sélectionné(s).")
-        if st.button("⬇️ Télécharger la sélection", type="primary"):
-            if not selected_indices:
-                st.warning("Cochez au moins un produit.")
-            else:
-                root = Path(st.session_state.get("download_root", DEFAULT_DOWNLOAD_DIR)).expanduser()
-                root.mkdir(parents=True, exist_ok=True)
-                progress = st.progress(0.0)
-                status = st.empty()
-                downloaded = skipped = 0
-                errors = []
-                total = len(selected_indices)
-                for count, index in enumerate(selected_indices, start=1):
-                    product = products[index]
-                    target_name = safe_name(st.session_state.get("canonical", "cible"))
-                    mission_name = safe_name(product.get("_mission") or "MAST")
-                    obsid = safe_name(product.get("_obsid") or "observation")
-                    destination = root / target_name / mission_name / obsid
-                    destination.mkdir(parents=True, exist_ok=True)
-                    filename = product.get("productFilename", "Fichier inconnu")
-                    status.write(f"**Téléchargement {count}/{total} :** {filename}")
-                    try:
-                        result, _ = download_product(
-                            product,
-                            destination,
-                            progress_callback=lambda fraction, n=count: progress.progress(
-                                min((n - 1 + fraction) / total, 1.0)
-                            ),
-                        )
-                        if result == "Déjà présent":
-                            skipped += 1
-                        else:
-                            downloaded += 1
-                    except Exception as exc:
-                        errors.append(f"{filename} : {exc}")
-                    progress.progress(count / total)
-                status.success("Téléchargements terminés.")
-                st.success(f"{downloaded} téléchargé(s), {skipped} déjà présent(s).")
-                st.code(str(root))
-                if errors:
-                    st.error(f"{len(errors)} erreur(s) de téléchargement :")
-                    for error in errors:
-                        st.write(f"- {error}")
-                else:
-                    st.success("Tous les fichiers sélectionnés sont vérifiés.")
+
+    render_download_controls(
+        products,
+        selected_indices,
+        st.session_state.get("download_root", DEFAULT_DOWNLOAD_DIR),
+        st.session_state.get("canonical", "cible"),
+    )
 
     data_root = Path(
         st.session_state.get("download_root", DEFAULT_DOWNLOAD_DIR)
