@@ -103,6 +103,9 @@ Dans **Recherche MAST** :
    prendre plusieurs secondes si MAST ne répond pas ; une connexion sans
    réponse pendant 30 secondes est signalée comme une erreur.
 
+Des pages de [documentation par télescope](./documentation/README.md) sont
+accessibles dans le bandeau latéral ; certaines restent à compléter.
+
 Par défaut, les fichiers sont enregistrés sous `~/Astro/MAST`, dans une
 arborescence `cible/mission/observation`. Le dossier de téléchargement peut être
 modifié dans le formulaire. Un produit déjà présent et valide n’est pas
