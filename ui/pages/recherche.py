@@ -203,7 +203,7 @@ def render_download_controls(products, selected_indices, root, target):
 
 def render():
     st.title("🔭 MAST Siril Explorer")
-    st.caption("Version 0.3 — exploration MAST et traitement Siril")
+    st.caption("Exploration MAST et traitement Siril")
     st.markdown(
         "Recherchez des observations spatiales, choisissez les produits FITS, "
         "téléchargez-les et lancez vos scripts Siril 1.4.5 en mode console."

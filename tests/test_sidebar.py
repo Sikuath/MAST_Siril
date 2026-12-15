@@ -33,6 +33,21 @@ class SidebarTests(unittest.TestCase):
             ),
         )
 
+    def test_footer_is_last_in_sidebar(self):
+        def app():
+            from ui.sidebar import render_sidebar
+
+            render_sidebar()
+
+        result = AppTest.from_function(app).run()
+        self.assertFalse(result.exception)
+        footer = result.sidebar.caption[-1]
+        self.assertIn("© 2026 **Sikuath** — Astro Suite", footer.value)
+        self.assertIn("Logiciel distribué sous licence MIT.", footer.value)
+        self.assertIn("**CC BY-NC-ND 4.0**", footer.value)
+        self.assertIn("sauf mention contraire.", footer.value)
+        self.assertEqual(list(result.sidebar)[-1], footer)
+
 
 if __name__ == "__main__":
     unittest.main()

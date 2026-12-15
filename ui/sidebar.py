@@ -15,9 +15,18 @@ def render_sidebar():
                 st.markdown(
                     (documentation_dir / f"{telescope}.md").read_text(encoding="utf-8")
                 )
+        st.divider()
         st.markdown(
             "[Portail MAST](https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html)"
         )
         st.markdown(
             "[Documentation des scripts Siril](https://siril.readthedocs.io/en/latest/Scripts.html)"
+        )
+        st.divider()
+        st.caption(
+            "© 2026 **Sikuath** — Astro Suite  \n"
+            "Logiciel distribué sous licence MIT.  \n"
+            "Images, captures d'écran et contenus graphiques  \n"
+            "sous licence **CC BY-NC-ND 4.0**,  \n"
+            "sauf mention contraire."
         )
