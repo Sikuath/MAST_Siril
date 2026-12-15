@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from core.downloads import DownloadJob
+from core.downloads import DownloadJob, load_pending_download
 from core.mast import DownloadCancellation, DownloadCancelled, download_product
 
 
@@ -81,6 +81,55 @@ class DownloadCancellationTests(unittest.TestCase):
             self.assertEqual(state["status"], "cancelled")
             self.assertEqual(state["downloaded"], 1)
             self.assertEqual(state["errors"], [])
+
+    def test_pause_keeps_partial_file_and_resume_requests_the_remaining_bytes(self):
+        reading = threading.Event()
+        resume = threading.Event()
+        split = 1024
+
+        class BlockingResponse(BytesIO):
+            headers = {"Content-Length": str(len(FITS_DATA))}
+
+            def read1(self, size):
+                if self.tell():
+                    reading.set()
+                    if not resume.wait(5):
+                        raise TimeoutError("test timed out")
+                return super().read1(min(size, split))
+
+        class RangeResponse(BytesIO):
+            status = 206
+            headers = {"Content-Length": str(len(FITS_DATA) - split)}
+
+        with tempfile.TemporaryDirectory() as folder:
+            state_file = Path(folder) / "state" / "pending.json"
+            job = DownloadJob([product("a.fits")], folder, "M16", state_file)
+            with patch("core.mast.urllib.request.urlopen", return_value=BlockingResponse(FITS_DATA)):
+                worker = threading.Thread(target=job.run)
+                worker.start()
+                try:
+                    self.assertTrue(reading.wait(5))
+                    job.pause()
+                finally:
+                    resume.set()
+                    worker.join(5)
+            part = Path(folder) / "M16" / "JWST" / "123" / "a.fits.part"
+            self.assertEqual(job.snapshot()["status"], "paused")
+            self.assertEqual(part.stat().st_size, split)
+            pending = load_pending_download(state_file)
+            self.assertEqual(pending["status"], "paused")
+
+            resumed = DownloadJob(pending["products"], pending["root"], pending["target"], state_file)
+            with patch(
+                "core.mast.urllib.request.urlopen",
+                return_value=RangeResponse(FITS_DATA[split:]),
+            ) as urlopen:
+                resumed.run()
+            self.assertEqual(urlopen.call_args.args[0].get_header("Range"), f"bytes={split}-")
+            self.assertEqual(resumed.snapshot()["status"], "completed")
+            self.assertEqual((part.parent / "a.fits").read_bytes(), FITS_DATA)
+            self.assertFalse(part.exists())
+            self.assertIsNone(load_pending_download(state_file))
 
     def test_failure_is_reported_and_next_product_is_downloaded(self):
         broken = product("broken.fits")

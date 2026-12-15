@@ -42,7 +42,7 @@ class SidebarTests(unittest.TestCase):
         result = AppTest.from_function(app).run()
         self.assertFalse(result.exception)
         footer = result.sidebar.caption[-1]
-        self.assertIn("© 2026 **Sikuath** — Astro Suite", footer.value)
+        self.assertIn("© 2026 **Sikuath** — MAST_Siril", footer.value)
         self.assertIn("Logiciel distribué sous licence MIT.", footer.value)
         self.assertIn("**CC BY-NC-ND 4.0**", footer.value)
         self.assertIn("sauf mention contraire.", footer.value)

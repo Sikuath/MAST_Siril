@@ -6,7 +6,7 @@ import streamlit as st
 def render_sidebar():
     with st.sidebar:
         st.title("🔭 MAST Siril")
-        st.caption("Explorer les observations et lancer Siril")
+        st.caption("Explorer les observations des télescopes spaciaux, récupérer les fichiers pour les traiter")
         st.divider()
         st.subheader("Documentation")
         documentation_dir = Path(__file__).resolve().parent.parent / "documentation"
@@ -24,7 +24,7 @@ def render_sidebar():
         )
         st.divider()
         st.caption(
-            "© 2026 **Sikuath** — Astro Suite  \n"
+            "© 2026 **Sikuath** — MAST_Siril  \n"
             "Logiciel distribué sous licence MIT.  \n"
             "Images, captures d'écran et contenus graphiques  \n"
             "sous licence **CC BY-NC-ND 4.0**,  \n"

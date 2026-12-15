@@ -7,7 +7,12 @@ import threading
 import pandas as pd
 import streamlit as st
 
-from core.downloads import DownloadJob
+from core.downloads import (
+    PENDING_DOWNLOAD_FILE,
+    DownloadJob,
+    discard_pending_download,
+    load_pending_download,
+)
 from core.mast import (
     DEFAULT_DOWNLOAD_DIR,
     MISSIONS,
@@ -152,11 +157,41 @@ def render_mast_search_status():
     st.rerun()
 
 
+def start_download(products, root, target):
+    job = DownloadJob(products, root, target, state_file=PENDING_DOWNLOAD_FILE)
+    st.session_state["download_job"] = job
+    threading.Thread(target=job.run, daemon=True).start()
+    return job
+
+
+def render_pending_download():
+    pending = load_pending_download()
+    if not pending:
+        return False
+    label = "mis en pause" if pending.get("status") == "paused" else "interrompu"
+    st.info(
+        f"Un téléchargement de {len(pending['products'])} produit(s) pour "
+        f"{pending['target']} a été {label}. Les fichiers déjà terminés seront "
+        "conservés et les fichiers partiels repris."
+    )
+    resume_col, discard_col = st.columns(2)
+    if resume_col.button("▶️ Reprendre le téléchargement", key="resume_pending"):
+        start_download(pending["products"], pending["root"], pending["target"])
+        st.rerun(scope="fragment")
+    if discard_col.button("🗑 Abandonner", key="discard_pending"):
+        discard_pending_download(pending)
+        st.rerun(scope="fragment")
+    return True
+
+
 @st.fragment(run_every="1s")
 def render_download_controls(products, selected_indices, root, target):
     job = st.session_state.get("download_job")
     state = job.snapshot() if job else None
     running = bool(state and state["status"] == "running")
+
+    if not running and render_pending_download():
+        return
 
     if products and st.button(
         "⬇️ Télécharger la sélection", type="primary", disabled=running
@@ -164,11 +199,7 @@ def render_download_controls(products, selected_indices, root, target):
         if not selected_indices:
             st.warning("Cochez au moins un produit.")
         else:
-            job = DownloadJob(
-                [products[index] for index in selected_indices], root, target
-            )
-            st.session_state["download_job"] = job
-            threading.Thread(target=job.run, daemon=True).start()
+            job = start_download([products[index] for index in selected_indices], root, target)
             state = job.snapshot()
             running = state["status"] == "running"
 
@@ -184,9 +215,23 @@ def render_download_controls(products, selected_indices, root, target):
                 f"**Téléchargement {state['count']}/{state['total']} :** "
                 f"{state['filename']}"
             )
-            if st.button("⏹ Arrêter le téléchargement", key="cancel_download"):
+            pause_col, stop_col = st.columns(2)
+            if pause_col.button("⏸ Mettre en pause", key="pause_download"):
+                job.pause()
+                st.info("Pause demandée ; la reprise restera possible après fermeture.")
+            if stop_col.button("⏹ Arrêter le téléchargement", key="cancel_download"):
                 job.cancel()
                 st.info("Arrêt demandé ; le fichier incomplet sera supprimé.")
+        return
+
+    if state["status"] == "paused":
+        st.info(
+            "Téléchargement en pause. Il pourra être repris ici, même après "
+            "avoir fermé et rouvert l'application."
+        )
+        if st.button("▶️ Reprendre le téléchargement", key="resume_download"):
+            start_download(job.products, job.root, job.target)
+            st.rerun(scope="fragment")
         return
 
     if state["status"] == "cancelled":

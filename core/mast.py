@@ -50,13 +50,24 @@ class DownloadCancelled(Exception):
 class DownloadCancellation:
     def __init__(self):
         self._event = threading.Event()
+        self._paused = False
 
     @property
     def cancelled(self):
         return self._event.is_set()
 
+    @property
+    def paused(self):
+        return self._paused and self.cancelled
+
     def cancel(self):
+        self._paused = False
         self._event.set()
+
+    def pause(self):
+        if not self.cancelled:
+            self._paused = True
+            self._event.set()
 
     def check(self):
         if self.cancelled:
@@ -461,18 +472,45 @@ def download_product(product, destination, progress_callback=None, cancellation=
                 f"Le fichier existant est invalide et a été conservé : {final_path} ({exc})"
             ) from exc
 
+    offset = temp_path.stat().st_size if temp_path.exists() else 0
+    try:
+        return _fetch_product(
+            data_uri, temp_path, final_path, expected_size, offset,
+            progress_callback, cancellation,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code != 416 or not offset:
+            raise
+    # Le fichier partiel ne correspond plus au serveur : on repart de zéro.
+    temp_path.unlink(missing_ok=True)
+    return _fetch_product(
+        data_uri, temp_path, final_path, expected_size, 0,
+        progress_callback, cancellation,
+    )
+
+
+def _fetch_product(
+    data_uri, temp_path, final_path, expected_size, offset,
+    progress_callback, cancellation,
+):
+    headers = {"User-Agent": f"MAST-Siril-Explorer/{APP_VERSION}"}
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
     request = urllib.request.Request(
         f"{MAST_DOWNLOAD}?uri={urllib.parse.quote(data_uri, safe='')}",
-        headers={"User-Agent": f"MAST-Siril-Explorer/{APP_VERSION}"},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(request, timeout=30 if cancellation else 300) as response:
             if cancellation:
                 cancellation.check()
+            resumed = bool(offset) and getattr(response, "status", 200) == 206
             response_size = int(response.headers.get("Content-Length", 0) or 0)
+            if resumed:
+                response_size += offset
             total_size = response_size or expected_size
-            received = 0
-            with open(temp_path, "wb") as output:
+            received = offset if resumed else 0
+            with open(temp_path, "ab" if resumed else "wb") as output:
                 while True:
                     if cancellation:
                         cancellation.check()
@@ -498,7 +536,8 @@ def download_product(product, destination, progress_callback=None, cancellation=
             temp_path.replace(final_path)
             return "Téléchargé", final_path
     except Exception as exc:
-        if temp_path.exists():
+        keep_partial = bool(cancellation and cancellation.paused)
+        if temp_path.exists() and not keep_partial:
             temp_path.unlink()
         if cancellation and cancellation.cancelled and isinstance(
             exc, (TimeoutError, urllib.error.URLError, http.client.HTTPException)
