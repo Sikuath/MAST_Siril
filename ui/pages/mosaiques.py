@@ -105,6 +105,13 @@ def render():
         except (OSError, ValueError) as exc:
             st.error(f"Impossible de lancer la création des mosaïques : {exc}")
         else:
+            mosaic_output = (
+                Path(output_folder).expanduser().resolve()
+                if output_folder
+                else Path(source_folder).expanduser().resolve() / "MOSAICS"
+            )
+            if mosaic_output.is_dir():
+                st.session_state["mosaic_output_dir"] = str(mosaic_output)
             if return_code:
                 st.error(
                     f"Le traitement des mosaïques a échoué "

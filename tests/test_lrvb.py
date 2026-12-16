@@ -1,0 +1,149 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
+from streamlit.testing.v1 import AppTest
+
+from core.lrvb import (
+    align_mosaics,
+    compose_lrvb,
+    preview_rgb,
+    preview_white_level,
+    save_rgb,
+    sky_area,
+)
+
+
+def make_header(crpix1=3):
+    wcs = WCS(naxis=2)
+    wcs.wcs.crpix = [crpix1, 3]
+    wcs.wcs.cdelt = [-0.01, 0.01]
+    wcs.wcs.crval = [10, 20]
+    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    header = wcs.to_header()
+    header["BUNIT"] = "MJy/sr"
+    return header
+
+
+class LrvbTests(unittest.TestCase):
+    def test_alignment_uses_reference_wcs_and_preserves_no_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            red = Path(folder) / "red_mosaic.fits"
+            shifted = Path(folder) / "shifted_mosaic.fits"
+            fits.writeto(red, np.ones((7, 7), dtype=np.float32), make_header())
+            fits.writeto(
+                shifted,
+                np.tile(np.arange(5, dtype=np.float32), (5, 1)),
+                make_header(crpix1=4),
+            )
+            layers, header, units, reference = align_mosaics([red, red, shifted, red])
+
+            self.assertAlmostEqual(layers[2][2, 1], 2.0, places=4)
+            self.assertTrue(np.isnan(layers[2][2, -1]))
+            self.assertEqual(header["BUNIT"], "MJy/sr")
+            self.assertEqual(units, ["MJy/sr"] * 4)
+            self.assertEqual(reference, "L")
+
+    def test_selects_largest_sky_area_not_largest_pixel_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            luminance = Path(folder) / "l_mosaic.fits"
+            red = Path(folder) / "r_mosaic.fits"
+            wide_header = make_header()
+            wide_header["CDELT1"] = -0.03
+            wide_header["CDELT2"] = 0.03
+            wide_header["OBJECT"] = "reference L"
+            narrow_header = make_header()
+            narrow_header["CRPIX1"] = 5.5
+            narrow_header["CRPIX2"] = 5.5
+            fits.writeto(luminance, np.ones((5, 5)), wide_header)
+            fits.writeto(red, np.ones((10, 10)), narrow_header)
+            layers, header, _, reference = align_mosaics(
+                [luminance, red, red, red]
+            )
+
+            self.assertEqual(reference, "L")
+            self.assertEqual(header["OBJECT"], "reference L")
+            self.assertTrue(all(layer.shape == (5, 5) for layer in layers))
+            self.assertAlmostEqual(layers[1][2, 2], 1)
+            self.assertTrue(np.isnan(layers[1][0, 0]))
+
+    def test_sky_area_handles_longitude_wrap(self):
+        header = make_header()
+        header["CRVAL1"] = 359.999
+        area = sky_area(WCS(header).celestial, (10, 10))
+        expected = np.deg2rad(0.1) ** 2
+        self.assertAlmostEqual(area / expected, 1.0, places=4)
+
+    def test_composition_coefficients_masks_and_fits_export(self):
+        l = np.array([[4, 4], [4, np.nan]], dtype=np.float32)
+        red = np.array([[2, -1], [0, 1]], dtype=np.float32)
+        green = np.array([[1, 2], [0, 1]], dtype=np.float32)
+        blue = np.array([[1, 1], [0, 1]], dtype=np.float32)
+        coefficients = (0.5, 1, 2, 1)
+        rgb = compose_lrvb([l, red, green, blue], coefficients)
+        np.testing.assert_allclose(rgb[:, 0, 0], [2.4, 2.4, 1.2])
+        self.assertEqual(rgb[0, 0, 1], 0)
+        np.testing.assert_array_equal(rgb[:, 1, 0], 0)
+        self.assertTrue(np.isnan(rgb[:, 1, 1]).all())
+        white_level = preview_white_level(rgb)
+        preview = preview_rgb(rgb, white_level)
+        self.assertEqual(preview.shape, (2, 2, 3))
+        self.assertLess(preview_rgb(rgb * 0.5, white_level)[0, 0, 0], preview[0, 0, 0])
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "result.fits"
+            sources = [Path(f"source_{channel}.fits") for channel in "LRVB"]
+            save_rgb(output, rgb, make_header(), sources, coefficients)
+            with fits.open(output) as hdul:
+                np.testing.assert_allclose(hdul[0].data, rgb)
+                self.assertEqual(WCS(hdul[0].header).celestial.pixel_n_dim, 2)
+                self.assertIn("source_L.fits", str(hdul[0].header["HISTORY"]))
+            with self.assertRaises(OSError):
+                save_rgb(output, rgb, make_header(), sources, coefficients)
+
+    def test_missing_celestial_wcs_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "invalid_mosaic.fits"
+            fits.writeto(path, np.ones((3, 3)))
+            with self.assertRaisesRegex(ValueError, "WCS"):
+                align_mosaics([path] * 4)
+
+    def test_layers_without_common_sky_coverage_are_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            red = Path(folder) / "red_mosaic.fits"
+            other = Path(folder) / "other_mosaic.fits"
+            distant_header = make_header()
+            distant_header["CRVAL1"] = 150
+            fits.writeto(red, np.ones((5, 5)), make_header())
+            fits.writeto(other, np.ones((5, 5)), distant_header)
+            with self.assertRaisesRegex(ValueError, "aucun pixel valide en commun"):
+                align_mosaics([red, red, other, red])
+
+    def test_page_prepares_selected_layers_and_saves_fits(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recomposition_lrvb.py"
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source_mosaic.fits"
+            fits.writeto(source, np.ones((5, 5), dtype=np.float32), make_header())
+            app = AppTest.from_file(str(page)).run()
+            app.text_input[0].set_value(folder).run()
+            for selectbox in app.selectbox:
+                selectbox.select(source)
+            app.button[0].click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(
+                any("Grille de référence : couche L" in item.value for item in app.caption)
+            )
+            self.assertEqual(len(app.slider), 4)
+            app.slider[0].set_value(0.5)
+            app.button[1].click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue((Path(folder) / "LRVB.fits").is_file())
+            with fits.open(Path(folder) / "LRVB.fits") as hdul:
+                np.testing.assert_allclose(hdul[0].data, 0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,12 +20,14 @@ https://archive.stsci.edu/missions-and-data/jwst
 
 ### Produits recommandés
 
-- Privilégier les produits **Stage 3 `_i2d.fits`** pour l'imagerie directe.
-- Ces produits sont déjà calibrés et combinent généralement plusieurs expositions sur une grille céleste commune.
-- Ils constituent le meilleur point de départ pour construire une mosaïque ou une composition multibande.
+- L'application présélectionne les expositions individuelles publiques
+  **`_i2d.fits` de niveau 2**, associées par MAST aux observations cochées.
+  Leur nom indique le programme, l'observation, la visite et le groupe.
+- Les produits d'association de niveau 3 combinent généralement plusieurs
+  expositions ; ils restent disponibles mais ne sont pas présélectionnés.
 - Sélectionner des filtres différents couvrant la même région du ciel.
 - Télécharger les produits dans des groupes séparés par instrument, observation, visite et filtre.
-- Pour une première recomposition, privilégier les produits association de type `_i2d.fits` plutôt que les fichiers individuels par détecteur.
+- Vérifier la liste et confirmer le téléchargement avant de lancer la mosaïque.
 
 ## Comprendre les noms de fichiers JWST
 
@@ -44,11 +46,12 @@ Les noms de fichiers JWST permettent d'identifier le programme, l'observation, l
 | `02103` | Groupe de visite, séquence parallèle et activité |
 | `00001` | Numéro de l'exposition |
 | `nrcalong` | Détecteur NIRCam A longue longueur d'onde |
-| `i2d` | Image calibrée et reprojetée de Stage 3 |
+| `i2d` | Image individuelle calibrée et reprojetée de niveau 2 |
 
 Le préfixe `jw02739001001` identifie donc le programme 02739, l'observation 001 et la visite 001.
 
-`Télécharger tous les fichiers du même numéro de visite et privilégier les i2d` 
+Les expositions de toutes les visites associées à l'observation MAST cochée
+sont retenues si leurs métadonnées satisfont les critères de présélection.
 
 ### Exemple 2 : produit d'association
 
@@ -87,7 +90,7 @@ Pour réaliser une première mosaïque multibande JWST :
 1. Rechercher une cible dans MAST.
 2. Choisir les observations NIRCam ou MIRI en mode imagerie.
 3. Sélectionner plusieurs filtres complémentaires.
-4. Privilégier les produits Stage 3 `_i2d.fits` de niveau association.
+4. Vérifier les expositions individuelles `_i2d.fits` présélectionnées.
 5. Vérifier leur couverture céleste.
 6. Télécharger les produits dans des dossiers séparés par programme, observation, visite et filtre.
 7. Utiliser MAST_Siril pour construire les mosaïques et préparer la recomposition multibande.

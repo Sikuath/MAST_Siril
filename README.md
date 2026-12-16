@@ -15,7 +15,7 @@ et lancer des scripts Siril en mode console.
 - Galerie de previews MAST légères, distinctes des fichiers scientifiques.
 - Sélection et téléchargement des produits `SCIENCE` FITS des observations
   `IMAGE` de niveau de calibration 2 ou 3. Les fichiers sont classés par score
-  de préférence de leur mission et sont à sélectionner manuellement.
+  de préférence ; les produits JWST adaptés sont présélectionnés.
 - Règles de sélection JWST dans
   [`telescope/JWST/download_JWST.py`](./telescope/JWST/download_JWST.py).
   Les règles des autres missions restent dans
@@ -92,9 +92,21 @@ Dans **Recherche MAST** :
    Le bouton **Arrêter la recherche MAST** permet de l’annuler pendant son
    exécution.
 3. Sélectionnez les observations d’images de niveau de calibration 2 ou 3 et
-   chargez leurs produits associés.
-4. Consultez la galerie de previews, puis cochez les images scientifiques FITS
-   souhaitées et téléchargez-les. Le score supérieur indique une préférence
+   comparez leurs empreintes dans **Couverture des filtres**. Choisissez une
+   observation comme zone de référence : la carte et les pourcentages montrent
+   la couverture estimée de chaque groupe et la zone commune. Les observations
+   sont regroupées par combinaison de filtres, mission, instrument et cible ;
+   les empreintes absentes ou non interprétables sont signalées. Chargez ensuite
+   les produits associés. Les expositions JWST individuelles `_i2d.fits`
+   publiques de niveau 2, associées par MAST aux observations cochées et
+   recoupant la référence, sont présélectionnées ; les images combinées de
+   niveau 3 ne le sont pas. Les empreintes MAST sont celles des observations,
+   pas celles de chaque fichier : elles ne garantissent pas la couverture réelle
+   des FITS téléchargés.
+4. Consultez la galerie de previews, vérifiez les images scientifiques FITS
+   sélectionnées, leur nombre par filtre et leur taille, ajustez-les si besoin,
+   puis téléchargez-les.
+   Le score supérieur indique une préférence
    configurée pour la mission ; c’est une heuristique de classement, pas une
    mesure de qualité scientifique. Les previews ne sont pas les fichiers
    scientifiques utilisés pour les mosaïques. Pendant le téléchargement,
@@ -138,6 +150,24 @@ Il écrit les mosaïques dans le sous-dossier `MOSAICS` ; l'option `--output`
 permet de choisir un autre dossier. Le rapport final est affiché dans le
 terminal, sans créer de fichier de rapport. Le traitement n'est pas lancé
 automatiquement après le téléchargement.
+
+### Recomposition LRVB
+
+Dans **Recomposition LRVB**, choisissez le dossier contenant les mosaïques,
+puis une image pour chacune des couches L, R, V et B. Le bouton **Aligner les
+couches** choisit automatiquement, parmi les quatre couches, celle dont l'image
+couvre la plus grande surface de ciel selon son WCS, puis reprojette les autres
+sur sa grille. Les zones hors de cette grille ne sont pas incluses. Vérifiez les
+unités des fichiers : aucune harmonisation des niveaux ou linéarisation inverse
+n'est appliquée aux données d'entrée déjà linéaires.
+
+Les curseurs règlent les coefficients des couches. La luminance pondérée
+remplace l'intensité RVB, en conservant les proportions des couleurs ; les
+valeurs négatives sont ramenées à zéro et les zones sans couverture commune
+restent invalides. Le résultat est destiné à la visualisation, pas à la
+photométrie. L'aperçu utilise un étirement d'affichage, contrairement au FITS
+exporté. Choisissez son chemin et cliquez sur **Enregistrer le FITS LRVB** :
+un fichier existant n'est pas écrasé.
 
 ### Traitement Siril
 

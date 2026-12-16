@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 import shutil
@@ -7,6 +8,7 @@ import threading
 import pandas as pd
 import streamlit as st
 
+from ui.coverage import render_observation_coverage
 from core.downloads import (
     PENDING_DOWNLOAD_FILE,
     DownloadJob,
@@ -36,6 +38,8 @@ from core.mast import (
     resize_preview_image,
     search_observations,
 )
+from core.product_selection import select_jwst_products
+from telescope.JWST.download_JWST import exposure_identifiers
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -43,8 +47,16 @@ def cached_preview_image(preview_url):
     return resize_preview_image(fetch_preview_image(preview_url))
 
 
-def save_observation_selections():
-    editor_state = st.session_state["observation_editor"]
+def save_observation_selections(generation):
+    if generation != st.session_state.get("observation_editor_generation", 0):
+        return
+    editor_key = f"observation_editor_{generation}"
+    editor_state = st.session_state.get(editor_key)
+    if editor_state is None:
+        st.session_state["observation_editor_error"] = (
+            "La sélection n'a pas pu être enregistrée. Veuillez réessayer."
+        )
+        return
     edited_rows = editor_state.get("edited_rows", {})
     selected_ids = set(st.session_state.get("selected_observation_ids", []))
     preview_index = st.session_state.get("preview_observation_index", 0)
@@ -75,7 +87,7 @@ def save_observation_selections():
         if str(get_obsid(obs)) in selected_ids
     ]
     st.session_state["preview_observation_index"] = preview_index
-    st.session_state.pop("observation_editor", None)
+    st.session_state["observation_editor_generation"] = generation + 1
 
 
 def run_mast_search(job):
@@ -290,7 +302,12 @@ def render():
         st.session_state["observations"] = []
         st.session_state["products"] = []
         st.session_state["previews"] = []
-        st.session_state.pop("observation_editor", None)
+        st.session_state.pop("products_selection_context", None)
+        st.session_state.pop("product_selection_notices", None)
+        st.session_state["observation_editor_generation"] = (
+            st.session_state.get("observation_editor_generation", 0) + 1
+        )
+        st.session_state.pop("observation_editor_error", None)
         st.session_state.pop("observation_table", None)
         st.session_state.pop("preview_observation_index", None)
         st.session_state.pop("target", None)
@@ -325,6 +342,9 @@ def render():
             st.info(f"Aucune observation trouvée pour {canonical} avec ce filtre.")
 
     if observations:
+        editor_error = st.session_state.pop("observation_editor_error", None)
+        if editor_error:
+            st.warning(editor_error)
         rows = []
         preview_index = st.session_state.get("preview_observation_index", 0)
         if not 0 <= preview_index < len(observations):
@@ -356,10 +376,11 @@ def render():
             "La colonne « Prévisualiser » n’autorise qu’une seule observation."
         )
         observation_col, preview_col = st.columns([3, 2], gap="large")
+        editor_generation = st.session_state.get("observation_editor_generation", 0)
         with observation_col:
             st.data_editor(
                 pd.DataFrame(rows),
-                key="observation_editor",
+                key=f"observation_editor_{editor_generation}",
                 width="stretch",
                 hide_index=True,
                 num_rows="fixed",
@@ -381,6 +402,7 @@ def render():
                     ),
                 },
                 on_change=save_observation_selections,
+                args=(editor_generation,),
             )
         selected_ids = st.session_state.get("selected_observation_ids", [])
         preview_index = st.session_state.get("preview_observation_index", 0)
@@ -406,6 +428,21 @@ def render():
                     st.error(f"Impossible d’afficher l’aperçu : {exc}")
             else:
                 st.info("Aucun aperçu JPEG MAST n’est disponible pour cette observation.")
+        selected_observations = [
+            id_to_obs[obsid] for obsid in selected_ids if obsid in id_to_obs
+        ]
+        coverage_reference = render_observation_coverage(selected_observations)
+        products_context = (tuple(selected_ids), coverage_reference)
+        previous_context = st.session_state.get("products_selection_context")
+        if previous_context is not None and previous_context != products_context:
+            st.session_state["products"] = []
+            st.session_state["previews"] = []
+            st.session_state.pop("products_selection_context", None)
+            st.session_state.pop("product_selection_notices", None)
+            st.warning(
+                "Les observations ou la zone de référence ont changé. "
+                "Rechargez leurs produits avant le téléchargement."
+            )
         if st.button("📦 Charger les produits FITS des observations cochées"):
             if not selected_ids:
                 st.warning("Cochez au moins une observation.")
@@ -454,9 +491,19 @@ def render():
                         ),
                         reverse=True,
                     )
+                    automatic, notices = select_jwst_products(
+                        loaded, selected_observations, coverage_reference
+                    )
+                    for index, product in enumerate(loaded):
+                        product["_auto_selected"] = index in automatic
                     st.session_state["products"] = loaded
                     st.session_state["previews"] = previews
                     st.session_state["products_key"] = ",".join(selected_ids)
+                    st.session_state["products_selection_context"] = products_context
+                    st.session_state["product_selection_notices"] = notices
+                    st.session_state["products_revision"] = (
+                        st.session_state.get("products_revision", 0) + 1
+                    )
                 except RuntimeError as exc:
                     st.error(f"Erreur de récupération des produits : {exc}")
 
@@ -483,6 +530,9 @@ def render():
                 except (RuntimeError, ValueError) as exc:
                     st.error(f"Impossible d’afficher l’aperçu : {exc}")
 
+    for notice in st.session_state.get("product_selection_notices", []):
+        st.warning(notice)
+
     products = st.session_state.get("products", [])
     selected_indices = []
     if products:
@@ -491,12 +541,19 @@ def render():
             "Seuls les produits SCIENCE FITS adaptés à l’imagerie astronomique "
             "sont affichés. Le score qualité les classe pour la photo et les "
             "mosaïques ; la préférence fichier indique les types privilégiés "
-            "par mission. Cochez les produits souhaités."
+            "par mission. Les expositions individuelles JWST _i2d.fits publiques "
+            "associées par MAST aux observations cochées et recoupant la référence "
+            "sont présélectionnées, pas les images combinées. "
+            "Vérifiez et ajustez la sélection avant téléchargement ; les empreintes "
+            "MAST ne garantissent pas la couverture réelle des FITS."
         )
         product_rows = [{
-            "Télécharger": False,
+            "Télécharger": bool(product.get("_auto_selected")),
             "Produit": product.get("productSubGroupDescription", ""),
             "Observation": product.get("_obsid", ""),
+            "Programme / obs. / visite / groupe": " / ".join(
+                (exposure_identifiers(product.get("productFilename")) or {}).values()
+            ),
             "Préférence fichier": product_preference_score(product),
             "Nom": product.get("productFilename", ""),
             "Mission": product.get("_mission", ""),
@@ -507,6 +564,9 @@ def render():
             
         } for product in products]
         editor_key = f"product_editor_{st.session_state.get('products_key', 'default')}"
+        revision = st.session_state.get("products_revision", 0)
+        if revision:
+            editor_key = f"{editor_key}_{revision}"
         edited = st.data_editor(
             pd.DataFrame(product_rows),
             key=editor_key,
@@ -516,7 +576,7 @@ def render():
             disabled=[
                 "Observation", "Mission", "Filtres utilisés", "Nom",
                 "Type", "Score qualité", "Préférence fichier", "Taille (Mo)",
-                "Produit",
+                "Produit", "Programme / obs. / visite / groupe",
             ],
             column_config={
                 "Télécharger": st.column_config.CheckboxColumn(
@@ -536,7 +596,26 @@ def render():
         selected_indices = [
             index for index, value in enumerate(edited["Télécharger"].tolist()) if value
         ]
-        st.write(f"{len(selected_indices)} produit(s) sélectionné(s).")
+        total_size = sum(product_size(products[index]) for index in selected_indices)
+        unknown_size = sum(
+            product_size(products[index]) <= 0 for index in selected_indices
+        )
+        size_note = f" ; {unknown_size} taille(s) inconnue(s)" if unknown_size else ""
+        st.write(
+            f"{len(selected_indices)} produit(s) sélectionné(s) — "
+            f"{total_size / 1_000_000_000:.2f} Go connus{size_note}."
+        )
+        filter_counts = Counter(
+            str(products[index].get("_filters") or "").strip() or "Non renseignés"
+            for index in selected_indices
+        )
+        filter_summary = " · ".join(
+            f"{name} : {count}" for name, count in sorted(filter_counts.items())
+        )
+        st.write(
+            f"**Fichiers sélectionnés par filtre ou combinaison :** "
+            f"{filter_summary or 'aucun'}"
+        )
 
     render_download_controls(
         products,
