@@ -219,6 +219,38 @@ small {
     font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
 
+.mosaic-terminal {
+    display: flex;
+    flex-direction: column-reverse;
+    max-height: 340px;
+    overflow: auto;
+    background: linear-gradient(
+        135deg,
+        rgba(0, 0, 0, 0.96),
+        rgba(4, 10, 20, 0.92)
+    );
+    border: 1px solid rgba(166, 222, 255, 0.42);
+    border-radius: 12px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 12px 30px rgba(0, 0, 0, 0.34),
+        0 0 18px rgba(80, 160, 220, 0.08);
+    backdrop-filter: blur(14px);
+}
+
+.mosaic-terminal pre,
+.mosaic-terminal [data-testid="stMarkdownPre"] {
+    margin: 0;
+    padding: 1rem 1.15rem;
+    color: #8fffae;
+    font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    font-size: 0.83rem;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    text-shadow: 0 0 8px rgba(92, 255, 139, 0.25);
+    white-space: pre-wrap;
+}
+
 [data-testid="stExpander"] {
     background: rgba(255, 255, 255, 0.035);
     border: 1px solid var(--border);

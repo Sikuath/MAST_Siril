@@ -119,17 +119,25 @@ l'instant identiques pour les différentes missions.
 
 ### Mosaïques JWST
 
-Le script autonome [`telescope/JWST/JWST_Mosaic.py`](./telescope/JWST/JWST_Mosaic.py)
-recherche récursivement les images JWST `_i2d.fits` dans un dossier et produit
-des mosaïques par cible, instrument, filtre, mode et unité :
+Dans **Mosaïques JWST** (barre latérale), indiquez le dossier contenant les
+images et, si besoin, un dossier de sortie. L’application recherche
+récursivement les fichiers JWST `_i2d.fits` et produit des mosaïques par cible,
+instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
+l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
+l’historique du script.
+
+Le script autonome
+[`telescope/JWST/JWST_Mosaic.py`](./telescope/JWST/JWST_Mosaic.py) peut aussi
+être lancé directement :
 
 ```bash
 python telescope/JWST/JWST_Mosaic.py ~/Astro/MAST
 ```
 
-Il écrit les résultats et un rapport dans le sous-dossier `MOSAICS` ; l'option
-`--output` permet de choisir un autre dossier. Ce traitement est indépendant
-de l'interface et n'est pas lancé automatiquement après le téléchargement.
+Il écrit les mosaïques dans le sous-dossier `MOSAICS` ; l'option `--output`
+permet de choisir un autre dossier. Le rapport final est affiché dans le
+terminal, sans créer de fichier de rapport. Le traitement n'est pas lancé
+automatiquement après le téléchargement.
 
 ### Traitement Siril
 
@@ -152,4 +160,4 @@ du script et les étapes de prétraitement avant de l’exécuter.
 
 ## État du projet
 
-Version affichée : **0.3**. Le projet est en cours de développement.
+Le projet est en cours de développement.

@@ -161,31 +161,36 @@ def discover_images(folder):
         print(
             f"[{index}/{len(files)}] "
             f"{filename.name}",
-            end=" "
+            end=" ",
+            flush=True,
         )
 
         image, error = load_jwst_image(filename)
 
         if image is None:
-            print("-> IGNORÉ")
+            print("-> IGNORÉ", flush=True)
             ignored.append((filename, error))
-            continue
+        else:
+            metadata = image["metadata"]
 
-        metadata = image["metadata"]
+            # Une mosaïque par cible, instrument, filtre,
+            # mode d'observation et unité physique.
+            key = (
+                metadata["target"],
+                metadata["instrument"],
+                metadata["filter"],
+                metadata["exp_type"],
+                metadata["unit"],
+            )
 
-        # Une mosaïque par cible, instrument, filtre,
-        # mode d'observation et unité physique.
-        key = (
-            metadata["target"],
-            metadata["instrument"],
-            metadata["filter"],
-            metadata["exp_type"],
-            metadata["unit"],
+            groups[key].append(image)
+
+            print("-> OK", flush=True)
+
+        print(
+            f"MOSAIC_PROGRESS:SCAN:{index}:{len(files)}",
+            flush=True,
         )
-
-        groups[key].append(image)
-
-        print("-> OK")
 
     return groups, ignored
 
@@ -334,40 +339,34 @@ def main():
     success = 0
     failed = 0
 
-    for metadata, images in groups.items():
+    for index, (metadata, images) in enumerate(groups.items(), 1):
+        print(
+            f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}",
+            flush=True,
+        )
 
         if create_mosaic(images, metadata, output_folder):
             success += 1
         else:
             failed += 1
 
-    # Rapport final.
-    report_file = output_folder / "rapport.txt"
-
-    with open(report_file, "w", encoding="utf-8") as report:
-
-        report.write("MAST_Siril - RAPPORT DE MOSAÏQUES\n")
-        report.write("================================\n\n")
-
-        report.write(f"Dossier source : {source_folder}\n")
-        report.write(f"Groupes traités : {len(groups)}\n")
-        report.write(f"Mosaïques créées : {success}\n")
-        report.write(f"Échecs : {failed}\n\n")
-
-        report.write("FICHIERS IGNORÉS\n")
-        report.write("----------------\n")
-
-        for filename, reason in ignored:
-            report.write(f"{filename}\n")
-            report.write(f"  Raison : {reason}\n\n")
-
     print("\n========================================")
     print("           TRAITEMENT TERMINÉ")
     print("========================================")
+    print(f"Dossier source   : {source_folder}")
+    print(f"Groupes traités  : {len(groups)}")
     print(f"Mosaïques créées : {success}")
     print(f"Échecs           : {failed}")
     print(f"Images ignorées  : {len(ignored)}")
-    print(f"Rapport          : {report_file}")
+
+    if ignored:
+        print("\nFICHIERS IGNORÉS")
+        print("----------------")
+        for filename, reason in ignored:
+            print(f"{filename}\n  Raison : {reason}")
+
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ if css.strip():
 
 pages = [
     st.Page("ui/pages/recherche.py", title="Recherche MAST", icon="🔭", default=True),
+    st.Page("ui/pages/mosaiques.py", title="Mosaïques JWST", icon="🧩"),
     st.Page("ui/pages/traitement_siril.py", title="Traitement Siril", icon="⚙️"),
 ]
 page = st.navigation(pages, position="sidebar")
