@@ -1,11 +1,17 @@
 import json
 import os
 import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from core.mast import DownloadCancellation, DownloadCancelled, download_product, safe_name
+from core.mast import (
+    DownloadCancellation, DownloadCancelled, download_product, product_filename, safe_name,
+)
 
 PENDING_DOWNLOAD_FILE = Path.home() / ".mast_siril" / "pending_download.json"
+MAX_PARALLEL_DOWNLOADS = 8
 _active_jobs = set()
 
 
@@ -27,22 +33,33 @@ def discard_pending_download(data, state_file=None):
     state_file = Path(state_file or PENDING_DOWNLOAD_FILE)
     job = DownloadJob(data["products"], data["root"], data["target"])
     for product in job.products:
-        filename = product.get("productFilename")
-        if filename:
-            (job.destination(product) / (safe_name(filename) + ".part")).unlink(
-                missing_ok=True
-            )
+        if not product.get("productFilename") and not product.get("dataURI"):
+            continue
+        filename = product_filename(product)
+        (job.destination(product) / (filename + ".part")).unlink(missing_ok=True)
     state_file.unlink(missing_ok=True)
 
 
 class DownloadJob:
-    def __init__(self, products, root, target, state_file=None):
+    def __init__(self, products, root, target, state_file=None, parallel=False):
         self.state_file = Path(state_file) if state_file else None
         self.products = list(products)
         self.root = Path(root).expanduser()
         self.target = safe_name(target)
+        self.parallel = parallel
         self.cancellation = DownloadCancellation()
         self._lock = threading.Lock()
+        self._destination_locks = {
+            self.destination(product) / product_filename(product): threading.Lock()
+            for product in self.products
+        }
+        self._fractions = [0.0] * len(self.products)
+        self._fraction_sum = 0.0
+        self._active_files = {}
+        self._bytes_received = 0
+        self._sample_time = time.monotonic()
+        self._sample_bytes = 0
+        self._speed_history = deque([(self._sample_time, 0.0)])
         self._state = {
             "status": "running",
             "filename": "",
@@ -56,7 +73,24 @@ class DownloadJob:
 
     def snapshot(self):
         with self._lock:
-            return {**self._state, "errors": list(self._state["errors"])}
+            now = time.monotonic()
+            elapsed = now - self._sample_time
+            if self._state["status"] == "running" and elapsed >= 1:
+                speed = (self._bytes_received - self._sample_bytes) / elapsed
+                self._speed_history.append((now, speed))
+                self._sample_time = now
+                self._sample_bytes = self._bytes_received
+            while len(self._speed_history) > 1 and self._speed_history[0][0] < now - 60:
+                self._speed_history.popleft()
+            return {
+                **self._state,
+                "errors": list(self._state["errors"]),
+                "active_files": list(self._active_files.values()),
+                "speed_history": [
+                    (timestamp - now, speed)
+                    for timestamp, speed in self._speed_history
+                ],
+            }
 
     def cancel(self):
         with self._lock:
@@ -87,6 +121,7 @@ class DownloadJob:
                     "root": str(self.root),
                     "target": self.target,
                     "products": self.products,
+                    "parallel": self.parallel,
                 }),
                 encoding="utf-8",
             )
@@ -108,51 +143,90 @@ class DownloadJob:
 
     def _run(self):
         try:
-            for count, product in enumerate(self.products, start=1):
-                self.cancellation.check()
-                filename = product.get("productFilename", "Fichier inconnu")
-                with self._lock:
-                    self._state.update(count=count, filename=filename)
-                destination = self.destination(product)
-                try:
-                    destination.mkdir(parents=True, exist_ok=True)
-                    result, _ = download_product(
-                        product,
-                        destination,
-                        progress_callback=lambda fraction: self._update_progress(
-                            (count - 1 + fraction) / len(self.products)
-                        ),
-                        cancellation=self.cancellation,
-                    )
-                    with self._lock:
-                        key = "skipped" if result == "Déjà présent" else "downloaded"
-                        self._state[key] += 1
-                except DownloadCancelled:
-                    raise
-                except Exception as exc:
-                    with self._lock:
-                        self._state["errors"].append(f"{filename} : {exc}")
+            remaining = iter(enumerate(self.products))
+
+            def worker():
+                while True:
                     self.cancellation.check()
-                self._update_progress(count / len(self.products))
+                    with self._lock:
+                        item = next(remaining, None)
+                    if item is None:
+                        return
+                    self._download_one(*item)
+
+            workers = min(MAX_PARALLEL_DOWNLOADS if self.parallel else 1, len(self.products))
+            if workers:
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    futures = [executor.submit(worker) for _ in range(workers)]
+                    for future in futures:
+                        future.result()
             self.cancellation.check()
         except DownloadCancelled:
             paused = self.cancellation.paused
-            with self._lock:
-                self._state["status"] = "paused" if paused else "cancelled"
             if paused:
                 self._save_state("paused")
             else:
+                for product in self.products:
+                    if not product.get("productFilename") and not product.get("dataURI"):
+                        continue
+                    part = self.destination(product) / (product_filename(product) + ".part")
+                    try:
+                        part.unlink(missing_ok=True)
+                    except OSError as exc:
+                        with self._lock:
+                            self._state["errors"].append(f"{part.name} : {exc}")
                 self._clear_state()
+            with self._lock:
+                self._state["status"] = "paused" if paused else "cancelled"
         except Exception as exc:
             with self._lock:
                 self._state["errors"].append(str(exc))
-                self._state["status"] = "error"
             self._clear_state()
+            with self._lock:
+                self._state["status"] = "error"
         else:
+            self._clear_state()
             with self._lock:
                 self._state["status"] = "completed"
-            self._clear_state()
 
-    def _update_progress(self, progress):
+    def _download_one(self, index, product):
+        destination = self.destination(product)
+        filename = product_filename(product)
+        with self._destination_locks[destination / filename]:
+            self.cancellation.check()
+            with self._lock:
+                self._state.update(count=index + 1, filename=filename)
+                self._active_files[index] = filename
+            try:
+                destination.mkdir(parents=True, exist_ok=True)
+                result, _ = download_product(
+                    product,
+                    destination,
+                    progress_callback=lambda fraction: self._update_progress(index, fraction),
+                    cancellation=self.cancellation,
+                    bytes_callback=self._record_bytes,
+                )
+                with self._lock:
+                    key = "skipped" if result == "Déjà présent" else "downloaded"
+                    self._state[key] += 1
+            except DownloadCancelled:
+                raise
+            except Exception as exc:
+                with self._lock:
+                    self._state["errors"].append(f"{filename} : {exc}")
+                self.cancellation.check()
+            finally:
+                with self._lock:
+                    self._active_files.pop(index, None)
+            self._update_progress(index, 1.0)
+
+    def _update_progress(self, index, progress):
         with self._lock:
-            self._state["progress"] = min(progress, 1.0)
+            progress = min(progress, 1.0)
+            self._fraction_sum += progress - self._fractions[index]
+            self._fractions[index] = progress
+            self._state["progress"] = min(self._fraction_sum / len(self.products), 1.0)
+
+    def _record_bytes(self, count):
+        with self._lock:
+            self._bytes_received += count

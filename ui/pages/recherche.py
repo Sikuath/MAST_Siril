@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import threading
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -169,8 +170,10 @@ def render_mast_search_status():
     st.rerun()
 
 
-def start_download(products, root, target):
-    job = DownloadJob(products, root, target, state_file=PENDING_DOWNLOAD_FILE)
+def start_download(products, root, target, parallel=False):
+    job = DownloadJob(
+        products, root, target, state_file=PENDING_DOWNLOAD_FILE, parallel=parallel
+    )
     st.session_state["download_job"] = job
     threading.Thread(target=job.run, daemon=True).start()
     return job
@@ -188,7 +191,10 @@ def render_pending_download():
     )
     resume_col, discard_col = st.columns(2)
     if resume_col.button("▶️ Reprendre le téléchargement", key="resume_pending"):
-        start_download(pending["products"], pending["root"], pending["target"])
+        start_download(
+            pending["products"], pending["root"], pending["target"],
+            parallel=pending.get("parallel") is True,
+        )
         st.rerun(scope="fragment")
     if discard_col.button("🗑 Abandonner", key="discard_pending"):
         discard_pending_download(pending)
@@ -205,13 +211,23 @@ def render_download_controls(products, selected_indices, root, target):
     if not running and render_pending_download():
         return
 
+    parallel = False
+    if products:
+        parallel = st.checkbox(
+            "Téléchargement parallèle (8 fichiers maximum)",
+            key="parallel_download",
+            disabled=running,
+            help="Télécharge jusqu'à 8 fichiers simultanément ; le débit dépend de MAST et de votre connexion.",
+        )
     if products and st.button(
         "⬇️ Télécharger la sélection", type="primary", disabled=running
     ):
         if not selected_indices:
             st.warning("Cochez au moins un produit.")
         else:
-            job = start_download([products[index] for index in selected_indices], root, target)
+            job = start_download(
+                [products[index] for index in selected_indices], root, target, parallel=parallel
+            )
             state = job.snapshot()
             running = state["status"] == "running"
 
@@ -220,20 +236,59 @@ def render_download_controls(products, selected_indices, root, target):
 
     st.progress(state["progress"])
     if running:
+        history = pd.DataFrame(
+            [
+                {"secondes": seconds, "debit": speed / 1_000_000}
+                for seconds, speed in state["speed_history"]
+            ]
+        )
+        st.caption(f"Débit réseau : {history['debit'].iloc[-1]:.2f} Mo/s")
+        chart = (
+            alt.Chart(history)
+            .mark_area(
+                line={"color": "#66c0f4", "strokeWidth": 2},
+                color=alt.Gradient(
+                    gradient="linear",
+                    stops=[
+                        alt.GradientStop(color="#66c0f4", offset=0),
+                        alt.GradientStop(color="#17304a", offset=1),
+                    ],
+                    x1=1, x2=1, y1=1, y2=0,
+                ),
+                opacity=0.8,
+            )
+            .encode(
+                x=alt.X(
+                    "secondes:Q", title="Secondes", scale=alt.Scale(domain=[-60, 0])
+                ),
+                y=alt.Y("debit:Q", title="Mo/s", scale=alt.Scale(zero=True)),
+            )
+            .properties(height=130)
+        )
+        st.altair_chart(chart, width="stretch")
         if job.cancellation.cancelled:
             st.info("Arrêt du téléchargement en cours…")
         else:
-            st.write(
-                f"**Téléchargement {state['count']}/{state['total']} :** "
-                f"{state['filename']}"
-            )
+            if job.parallel:
+                finished = state["downloaded"] + state["skipped"] + len(state["errors"])
+                st.write(
+                    f"**Téléchargement parallèle :** {finished}/{state['total']} traité(s), "
+                    f"{len(state['active_files'])} en cours."
+                )
+                for filename in state["active_files"]:
+                    st.text(filename)
+            else:
+                st.write(
+                    f"**Téléchargement {state['count']}/{state['total']} :** "
+                    f"{state['filename']}"
+                )
             pause_col, stop_col = st.columns(2)
             if pause_col.button("⏸ Mettre en pause", key="pause_download"):
                 job.pause()
                 st.info("Pause demandée ; la reprise restera possible après fermeture.")
             if stop_col.button("⏹ Arrêter le téléchargement", key="cancel_download"):
                 job.cancel()
-                st.info("Arrêt demandé ; le fichier incomplet sera supprimé.")
+                st.info("Arrêt demandé ; les fichiers incomplets seront supprimés.")
         return
 
     if state["status"] == "paused":
@@ -242,7 +297,7 @@ def render_download_controls(products, selected_indices, root, target):
             "avoir fermé et rouvert l'application."
         )
         if st.button("▶️ Reprendre le téléchargement", key="resume_download"):
-            start_download(job.products, job.root, job.target)
+            start_download(job.products, job.root, job.target, parallel=job.parallel)
             st.rerun(scope="fragment")
         return
 

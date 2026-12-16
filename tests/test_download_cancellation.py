@@ -32,6 +32,198 @@ def response(data):
 
 
 class DownloadCancellationTests(unittest.TestCase):
+    def test_parallel_downloads_are_limited_to_eight_and_progress_is_combined(self):
+        started = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        counts = {"active": 0, "max": 0, "started": 0}
+
+        def fake_download(item, destination, progress_callback, cancellation, bytes_callback):
+            with lock:
+                counts["active"] += 1
+                counts["started"] += 1
+                counts["max"] = max(counts["max"], counts["active"])
+            progress_callback(0.5)
+            bytes_callback(100)
+            with lock:
+                if counts["started"] == 8:
+                    started.set()
+            try:
+                if not release.wait(5):
+                    raise TimeoutError("test timed out")
+                cancellation.check()
+                return "Téléchargé", destination / item["productFilename"]
+            finally:
+                with lock:
+                    counts["active"] -= 1
+
+        with tempfile.TemporaryDirectory() as folder:
+            job = DownloadJob(
+                [product(f"{i}.fits") for i in range(10)], folder, "M16", parallel=True
+            )
+            with patch("core.downloads.download_product", side_effect=fake_download):
+                worker = threading.Thread(target=job.run)
+                worker.start()
+                try:
+                    self.assertTrue(started.wait(5))
+                    state = job.snapshot()
+                    self.assertEqual(len(state["active_files"]), 8)
+                    self.assertAlmostEqual(state["progress"], 0.4)
+                    self.assertEqual(counts["started"], 8)
+                finally:
+                    release.set()
+                    worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(counts["max"], 8)
+            self.assertEqual(job.snapshot()["downloaded"], 10)
+            self.assertAlmostEqual(job.snapshot()["progress"], 1.0)
+
+    def test_parallel_duplicate_destinations_do_not_download_simultaneously(self):
+        reading = threading.Event()
+        release = threading.Event()
+
+        class BlockingResponse(BytesIO):
+            headers = {"Content-Length": str(len(FITS_DATA))}
+
+            def read1(self, size):
+                reading.set()
+                if not release.wait(5):
+                    raise TimeoutError("test timed out")
+                return super().read1(size)
+
+        with tempfile.TemporaryDirectory() as folder:
+            job = DownloadJob([product("a.fits"), product("a.fits")], folder, "M16", parallel=True)
+            with patch("core.mast.urllib.request.urlopen", return_value=BlockingResponse(FITS_DATA)) as urlopen:
+                worker = threading.Thread(target=job.run)
+                worker.start()
+                try:
+                    self.assertTrue(reading.wait(5))
+                    self.assertEqual(len(job.snapshot()["active_files"]), 1)
+                finally:
+                    release.set()
+                    worker.join(5)
+                self.assertEqual(urlopen.call_count, 1)
+            self.assertFalse(worker.is_alive())
+            state = job.snapshot()
+            self.assertEqual((state["downloaded"], state["skipped"]), (1, 1))
+            self.assertEqual(state["errors"], [])
+
+    def test_parallel_failure_does_not_stop_other_files(self):
+        broken = product("broken.fits")
+        del broken["dataURI"]
+        with tempfile.TemporaryDirectory() as folder:
+            job = DownloadJob(
+                [broken, product("a.fits"), product("b.fits")],
+                folder, "M16", parallel=True,
+            )
+            with patch(
+                "core.mast.urllib.request.urlopen",
+                side_effect=lambda *a, **k: response(FITS_DATA),
+            ):
+                job.run()
+            state = job.snapshot()
+            self.assertEqual(state["downloaded"], 2)
+            self.assertEqual(len(state["errors"]), 1)
+            self.assertIn("dataURI", state["errors"][0])
+            self.assertEqual(state["progress"], 1.0)
+
+    def test_parallel_pause_resume_and_cancel_manage_all_partial_files(self):
+        split = 1024
+        for paused in (True, False):
+            with self.subTest(paused=paused), tempfile.TemporaryDirectory() as folder:
+                reading = threading.Event()
+                release = threading.Event()
+                lock = threading.Lock()
+                count = [0]
+
+                class BlockingResponse(BytesIO):
+                    headers = {"Content-Length": str(len(FITS_DATA))}
+
+                    def read1(self, size):
+                        if self.tell():
+                            with lock:
+                                count[0] += 1
+                                if count[0] == 8:
+                                    reading.set()
+                            if not release.wait(5):
+                                raise TimeoutError("test timed out")
+                        return super().read1(min(size, split))
+
+                class RangeResponse(BytesIO):
+                    status = 206
+                    headers = {"Content-Length": str(len(FITS_DATA) - split)}
+
+                state_file = Path(folder) / "pending.json"
+                products = [product(f"{i}.fits") for i in range(9)]
+                job = DownloadJob(products, folder, "M16", state_file, parallel=True)
+                queued_part = job.destination(products[-1]) / "8.fits.part"
+                queued_part.parent.mkdir(parents=True)
+                queued_part.write_bytes(FITS_DATA[:split])
+                with patch("core.mast.urllib.request.urlopen", side_effect=lambda *a, **k: BlockingResponse(FITS_DATA)):
+                    worker = threading.Thread(target=job.run)
+                    worker.start()
+                    try:
+                        self.assertTrue(reading.wait(5))
+                        job.pause() if paused else job.cancel()
+                    finally:
+                        release.set()
+                        worker.join(5)
+                self.assertFalse(worker.is_alive())
+                parts = [job.destination(item) / (item["productFilename"] + ".part") for item in products]
+                self.assertEqual([part.exists() for part in parts], [paused] * 9)
+                self.assertEqual(job.snapshot()["errors"], [])
+                if not paused:
+                    self.assertEqual(job.snapshot()["status"], "cancelled")
+                    self.assertIsNone(load_pending_download(state_file))
+                    continue
+                pending = load_pending_download(state_file)
+                self.assertTrue(pending["parallel"])
+                self.assertEqual(job.snapshot()["status"], "paused")
+                resumed = DownloadJob(
+                    pending["products"], pending["root"], pending["target"],
+                    state_file, parallel=pending["parallel"],
+                )
+                with patch(
+                    "core.mast.urllib.request.urlopen",
+                    side_effect=lambda *a, **k: RangeResponse(FITS_DATA[split:]),
+                ) as urlopen:
+                    resumed.run()
+                self.assertEqual(urlopen.call_count, 9)
+                self.assertTrue(all(call.args[0].get_header("Range") == f"bytes={split}-"
+                                    for call in urlopen.call_args_list))
+                self.assertEqual(resumed.snapshot()["downloaded"], 9)
+                self.assertEqual(resumed.snapshot()["status"], "completed")
+                self.assertTrue(all(part.with_suffix("").read_bytes() == FITS_DATA for part in parts))
+                self.assertIsNone(load_pending_download(state_file))
+
+    def test_speed_history_samples_new_bytes_and_stalls(self):
+        with patch("core.downloads.time.monotonic", return_value=100) as clock:
+            job = DownloadJob([], ".", "M16")
+            job._record_bytes(3_000_000)
+            clock.return_value = 102
+            state = job.snapshot()
+            self.assertEqual(state["speed_history"][-1], (0, 1_500_000))
+
+            clock.return_value = 103
+            self.assertEqual(job.snapshot()["speed_history"][-1], (0, 0))
+            clock.return_value = 165
+            history = job.snapshot()["speed_history"]
+            self.assertEqual(history, [(0, 0)])
+
+    def test_byte_callback_works_without_a_known_size_and_ignores_existing_files(self):
+        data = response(FITS_DATA)
+        data.headers = {}
+        selected = product("image.fits")
+        selected["size"] = 0
+        received = []
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("core.mast.urllib.request.urlopen", return_value=data):
+                download_product(selected, Path(folder), bytes_callback=received.append)
+            self.assertEqual(sum(received), len(FITS_DATA))
+            received.clear()
+            download_product(selected, Path(folder), bytes_callback=received.append)
+            self.assertEqual(received, [])
+
     def test_cancel_before_download_does_not_open_network(self):
         cancellation = DownloadCancellation()
         cancellation.cancel()
@@ -120,12 +312,14 @@ class DownloadCancellationTests(unittest.TestCase):
             self.assertEqual(pending["status"], "paused")
 
             resumed = DownloadJob(pending["products"], pending["root"], pending["target"], state_file)
-            with patch(
-                "core.mast.urllib.request.urlopen",
-                return_value=RangeResponse(FITS_DATA[split:]),
-            ) as urlopen:
-                resumed.run()
+            with patch.object(resumed, "_record_bytes", wraps=resumed._record_bytes) as record:
+                with patch(
+                    "core.mast.urllib.request.urlopen",
+                    return_value=RangeResponse(FITS_DATA[split:]),
+                ) as urlopen:
+                    resumed.run()
             self.assertEqual(urlopen.call_args.args[0].get_header("Range"), f"bytes={split}-")
+            self.assertEqual(sum(call.args[0] for call in record.call_args_list), len(FITS_DATA) - split)
             self.assertEqual(resumed.snapshot()["status"], "completed")
             self.assertEqual((part.parent / "a.fits").read_bytes(), FITS_DATA)
             self.assertFalse(part.exists())
@@ -194,6 +388,7 @@ class DownloadCancellationTests(unittest.TestCase):
             }
             app.session_state["download_root"] = folder
             app.run()
+            next(c for c in app.checkbox if "Téléchargement parallèle" in c.label).check().run()
             with patch(
                 "core.mast.urllib.request.urlopen",
                 return_value=BlockingResponse(FITS_DATA),
@@ -201,8 +396,12 @@ class DownloadCancellationTests(unittest.TestCase):
                 try:
                     next(b for b in app.button if "Télécharger la sélection" in b.label).click().run()
                     self.assertTrue(reading.wait(5))
+                    self.assertTrue(any("Débit réseau" in c.value for c in app.caption))
+                    self.assertFalse(app.exception)
+                    self.assertEqual(len(app.get("vega_lite_chart")), 1)
                     next(b for b in app.button if "Arrêter le téléchargement" in b.label).click().run()
                     job = app.session_state["download_job"]
+                    self.assertTrue(job.parallel)
                     self.assertTrue(job.cancellation.cancelled)
                 finally:
                     resume.set()

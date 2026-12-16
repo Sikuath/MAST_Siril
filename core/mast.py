@@ -448,17 +448,23 @@ def product_size(product):
         return 0
 
 
-def download_product(product, destination, progress_callback=None, cancellation=None):
+def product_filename(product):
+    filename = product.get("productFilename")
+    if not filename:
+        filename = urllib.parse.urlparse(product.get("dataURI") or "").path.rsplit("/", 1)[-1]
+    return safe_name(filename)
+
+
+def download_product(
+    product, destination, progress_callback=None, cancellation=None, bytes_callback=None
+):
     if cancellation:
         cancellation.check()
     data_uri = product.get("dataURI")
     if not data_uri:
         raise ValueError("dataURI manquant pour ce produit.")
 
-    filename = product.get("productFilename")
-    if not filename:
-        filename = urllib.parse.urlparse(data_uri).path.rsplit("/", 1)[-1]
-    filename = safe_name(filename)
+    filename = product_filename(product)
     final_path = destination / filename
     temp_path = destination / (filename + ".part")
     expected_size = product_size(product)
@@ -476,7 +482,7 @@ def download_product(product, destination, progress_callback=None, cancellation=
     try:
         return _fetch_product(
             data_uri, temp_path, final_path, expected_size, offset,
-            progress_callback, cancellation,
+            progress_callback, cancellation, bytes_callback,
         )
     except urllib.error.HTTPError as exc:
         if exc.code != 416 or not offset:
@@ -485,13 +491,13 @@ def download_product(product, destination, progress_callback=None, cancellation=
     temp_path.unlink(missing_ok=True)
     return _fetch_product(
         data_uri, temp_path, final_path, expected_size, 0,
-        progress_callback, cancellation,
+        progress_callback, cancellation, bytes_callback,
     )
 
 
 def _fetch_product(
     data_uri, temp_path, final_path, expected_size, offset,
-    progress_callback, cancellation,
+    progress_callback, cancellation, bytes_callback,
 ):
     headers = {"User-Agent": f"MAST-Siril-Explorer/{APP_VERSION}"}
     if offset:
@@ -522,6 +528,8 @@ def _fetch_product(
                         break
                     output.write(chunk)
                     received += len(chunk)
+                    if bytes_callback:
+                        bytes_callback(len(chunk))
                     if progress_callback and total_size:
                         progress_callback(min(received / total_size, 1.0))
 

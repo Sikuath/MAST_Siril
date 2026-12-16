@@ -109,9 +109,13 @@ Dans **Recherche MAST** :
    Le score supérieur indique une préférence
    configurée pour la mission ; c’est une heuristique de classement, pas une
    mesure de qualité scientifique. Les previews ne sont pas les fichiers
-   scientifiques utilisés pour les mosaïques. Pendant le téléchargement,
+   scientifiques utilisés pour les mosaïques. Pendant le téléchargement, un
+   graphique affiche le débit réseau mesuré sur les 60 dernières secondes.
+   L'option **Téléchargement parallèle** permet de télécharger jusqu'à huit
+   fichiers simultanément ; le débit obtenu dépend de MAST et de votre connexion.
+   Ce choix est conservé lors d'une reprise après pause ou interruption.
    **Arrêter le téléchargement** interrompt la sélection : les fichiers déjà
-   terminés restent disponibles et le fichier partiel est supprimé. L'arrêt peut
+   terminés restent disponibles et les fichiers partiels sont supprimés. L'arrêt peut
    prendre plusieurs secondes si MAST ne répond pas ; une connexion sans
    réponse pendant 30 secondes est signalée comme une erreur.
 
