@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from astropy.wcs.utils import pixel_to_skycoord
+from astropy.wcs.utils import pixel_to_skycoord, proj_plane_pixel_scales
 from reproject import reproject_interp
 
 
@@ -65,6 +65,13 @@ def sky_area(wcs, shape):
     return area
 
 
+def pixel_scale(wcs):
+    scales = np.asarray(proj_plane_pixel_scales(wcs), dtype=float)
+    if scales.size != 2 or not np.isfinite(scales).all() or np.any(scales == 0):
+        raise ValueError("Échelle de pixel céleste invalide.")
+    return float(np.sqrt(np.prod(np.abs(scales))))
+
+
 def align_mosaics(paths):
     if len(paths) != len(CHANNELS):
         raise ValueError("Sélectionnez une mosaïque pour chaque canal LRVB.")
@@ -76,28 +83,54 @@ def align_mosaics(paths):
             data, wcs, header = load_mosaic(path)
             try:
                 area = sky_area(wcs, data.shape)
+                scale = pixel_scale(wcs)
             except ValueError as exc:
                 raise ValueError(f"{path} : {exc}") from exc
-            loaded[path] = (data, wcs, header, area)
+            loaded[path] = (data, wcs, header, area, scale)
     reference_index = max(
         range(len(paths)), key=lambda index: loaded[Path(paths[index])][3]
     )
     reference_path = Path(paths[reference_index])
-    reference_data, reference_wcs, reference_header, _ = loaded[reference_path]
+    reference_data, reference_wcs, reference_source_header, _, reference_scale = (
+        loaded[reference_path]
+    )
+    target_scale = max(item[4] for item in loaded.values())
+    scale_factor = target_scale / reference_scale
+    if scale_factor < 1 + 1e-6:
+        scale_factor = 1.0
+    reference_wcs = reference_wcs.deepcopy()
+    if scale_factor > 1:
+        reference_wcs.wcs.crpix = (
+            (reference_wcs.wcs.crpix - 0.5) / scale_factor + 0.5
+        )
+        if reference_wcs.wcs.has_cd():
+            reference_wcs.wcs.cd = reference_wcs.wcs.cd * scale_factor
+        else:
+            reference_wcs.wcs.cdelt = reference_wcs.wcs.cdelt * scale_factor
+    output_shape = tuple(
+        int(np.ceil(size / scale_factor)) for size in reference_data.shape
+    )
+    reference_header = reference_wcs.to_header(relax=True)
+    if reference_source_header.get("OBJECT"):
+        reference_header["OBJECT"] = reference_source_header["OBJECT"]
+
     layers = []
     units = []
-    aligned = {reference_path: reference_data}
+    aligned = {}
     for path in paths:
         path = Path(path)
-        data, wcs, header, _ = loaded[path]
+        data, wcs, header, _, _ = loaded[path]
         units.append(str(header.get("BUNIT", "")).strip())
         if path not in aligned:
-            data, footprint = reproject_interp(
-                (data, wcs), reference_wcs, shape_out=reference_data.shape
-            )
-            data = np.asarray(data, dtype=np.float32)
-            data[footprint <= 0] = np.nan
-            aligned[path] = data
+            if path == reference_path and scale_factor == 1:
+                aligned[path] = data
+            else:
+                projected, footprint = reproject_interp(
+                    (data, wcs), reference_wcs, shape_out=output_shape
+                )
+                projected = np.asarray(projected, dtype=np.float32)
+                projected[footprint <= 0] = np.nan
+                aligned[path] = projected
         layers.append(aligned[path])
 
     if not common_mask(layers).any():

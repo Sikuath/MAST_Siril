@@ -160,11 +160,13 @@ automatiquement après le téléchargement.
 
 Dans **Recomposition LRVB**, choisissez le dossier contenant les mosaïques,
 puis une image pour chacune des couches L, R, V et B. Le bouton **Aligner les
-couches** choisit automatiquement, parmi les quatre couches, celle dont l'image
-couvre la plus grande surface de ciel selon son WCS, puis reprojette les autres
-sur sa grille. Les zones hors de cette grille ne sont pas incluses. Vérifiez les
-unités des fichiers : aucune harmonisation des niveaux ou linéarisation inverse
-n'est appliquée aux données d'entrée déjà linéaires.
+couches** conserve la couverture de la mosaïque la plus étendue selon son WCS,
+mais règle la grille sur la résolution de pixel la plus faible des quatre
+couches. Les images plus détaillées sont réduites pendant la reprojection, ce qui
+évite de consommer de la mémoire pour une résolution qui serait perdue dans la
+composition. Les zones hors de la grille de référence ne sont pas incluses.
+Vérifiez les unités des fichiers : aucune harmonisation des niveaux ou
+linéarisation inverse n'est appliquée aux données d'entrée déjà linéaires.
 
 Les curseurs règlent les coefficients des couches. La luminance pondérée
 remplace l'intensité RVB, en conservant les proportions des couleurs ; les

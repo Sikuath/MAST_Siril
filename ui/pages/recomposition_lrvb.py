@@ -19,8 +19,11 @@ def render():
     st.title("🎨 Recomposition LRVB")
     st.markdown(
         "Choisissez une mosaïque FITS par couche. Les images restent linéaires et "
-        "sont alignées sur la grille de la mosaïque couvrant la plus grande surface "
-        "de ciel. Aucun ajustement des niveaux n'est appliqué avant la recomposition."
+        "sont alignées sur la couverture de la mosaïque la plus étendue, à la "
+        "résolution de pixel la plus faible parmi les couches sélectionnées. "
+        "Les couches plus détaillées sont donc réduites avant recomposition, ce qui "
+        "limite la mémoire sans conserver une résolution absente des autres couches. "
+        "Aucun ajustement des niveaux n'est appliqué avant la recomposition."
     )
     st.caption(
         "La luminance remplace l'intensité RVB en préservant les proportions des "

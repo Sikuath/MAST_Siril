@@ -70,6 +70,28 @@ class LrvbTests(unittest.TestCase):
             self.assertAlmostEqual(layers[1][2, 2], 1)
             self.assertTrue(np.isnan(layers[1][0, 0]))
 
+    def test_alignment_uses_coarsest_pixel_scale_for_output_grid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            detailed = Path(folder) / "detailed_mosaic.fits"
+            coarse = Path(folder) / "coarse_mosaic.fits"
+            detailed_header = make_header()
+            detailed_header["CDELT1"] = -0.005
+            detailed_header["CDELT2"] = 0.005
+            coarse_header = make_header()
+            fits.writeto(detailed, np.ones((18, 18)), detailed_header)
+            fits.writeto(coarse, np.ones((8, 8)), coarse_header)
+
+            layers, header, _, reference = align_mosaics(
+                [detailed, coarse, coarse, coarse]
+            )
+
+            self.assertEqual(reference, "L")
+            self.assertEqual(layers[0].shape, (9, 9))
+            self.assertTrue(all(layer.shape == (9, 9) for layer in layers))
+            self.assertAlmostEqual(abs(header["CDELT1"]), 0.01)
+            self.assertAlmostEqual(abs(header["CDELT2"]), 0.01)
+            self.assertTrue(np.isfinite(layers[0][4, 4]))
+
     def test_sky_area_handles_longitude_wrap(self):
         header = make_header()
         header["CRVAL1"] = 359.999
