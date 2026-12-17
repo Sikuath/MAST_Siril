@@ -20,9 +20,11 @@ if css.strip():
 pages = [
     st.Page("ui/pages/recherche.py", title="Recherche MAST", icon="🔭", default=True),
     st.Page("ui/pages/mosaiques.py", title="Mosaïques JWST", icon="🧩"),
-    st.Page("ui/pages/recomposition_lrvb.py", title="Recomposition LRVB", icon="🎨"),
-    st.Page("ui/pages/traitement_siril.py", title="Traitement Siril", icon="⚙️"),
+    st.Page("ui/pages/palettes_jwst.py", title="Recomposition et palettes", icon="🎨"),
+    st.Page("ui/pages/traitement_siril.py", title="Ouverture de Siril", icon="⚙️"),
 ]
 page = st.navigation(pages, position="sidebar")
+if page.url_path != "traitement_siril":
+    st.session_state.pop("siril_gui_launch_result", None)
 render_sidebar()
 page.run()

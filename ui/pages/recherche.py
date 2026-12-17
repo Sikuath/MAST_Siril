@@ -326,7 +326,7 @@ def render():
     st.caption("Exploration MAST et traitement Siril")
     st.markdown(
         "Recherchez des observations spatiales, choisissez les produits FITS, "
-        "téléchargez-les et lancez vos scripts Siril 1.4.5 en mode console."
+        "téléchargez-les pour en faire des mosaïques et lancer Siril 1.4.5 pour les traiter."
     )
 
     with st.form("search_form"):
@@ -335,6 +335,7 @@ def render():
             "Cible astronomique",
             value="M16",
             help="Nom MAST ou coordonnées en degrés sous la forme RA, DEC (ex. 274.7, -13.8).",
+            width=360,
         )
         mission = col2.selectbox(
             "Mission",
@@ -351,6 +352,7 @@ def render():
             max_value=10.0,
             value=0.15,
             step=0.05,
+            width=260,
         )
         download_root = col4.text_input(
             "Dossier de téléchargement",

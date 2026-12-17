@@ -56,7 +56,7 @@ def run_mosaic(source_folder, output_folder=None, on_line=None, on_progress=None
 def render():
     st.title("🧩 Mosaïques JWST")
     st.markdown(
-        "Assemblez les images JWST de niveau 3 (`*_i2d.fits`) téléchargées depuis MAST. "
+        "Assemblez les images de JWST téléchargées depuis MAST. "
         "Les fichiers sont regroupés par cible, instrument, filtre, mode et unité."
     )
 

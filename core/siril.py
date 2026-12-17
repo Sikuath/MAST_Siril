@@ -13,7 +13,7 @@ _JOBS = {}
 _JOBS_LOCK = threading.Lock()
 
 
-def load_siril_config():
+def _configured_command():
     try:
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -24,18 +24,53 @@ def load_siril_config():
     if not executable or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
         raise RuntimeError("config.json doit définir siril_path et une liste siril_args.")
 
-    command = [str(executable), *args]
-    if Path(str(executable)).name == "flatpak":
+    return [str(executable), *args]
+
+
+def load_siril_config():
+    command = _configured_command()
+    if Path(command[0]).name == "flatpak":
         command = [
-            str(executable),
+            command[0],
             *[
                 "--command=siril-cli" if arg == "--command=siril" else arg
-                for arg in args
+                for arg in command[1:]
             ],
         ]
         if not any(arg.startswith("--command=") for arg in command[1:]):
             command[1:1] = ["--command=siril-cli"]
     return command
+
+
+def load_siril_gui_config():
+    command = _configured_command()
+    executable = Path(command[0])
+    if executable.name == "flatpak":
+        command[1:] = [
+            "--command=siril" if arg == "--command=siril-cli" else arg
+            for arg in command[1:]
+        ]
+    elif executable.name in ("siril-cli", "siril-cli.exe"):
+        command[0] = str(executable.with_name(executable.name.replace("siril-cli", "siril")))
+    return command
+
+
+def launch_siril_gui():
+    command = load_siril_gui_config()
+    if not Path(command[0]).is_file() and shutil.which(command[0]) is None:
+        raise RuntimeError(f"Exécutable introuvable : {command[0]}")
+    try:
+        process = subprocess.Popen(command, start_new_session=True)
+        try:
+            return_code = process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return
+    except OSError as exc:
+        raise RuntimeError(f"Impossible de démarrer Siril : {exc}") from exc
+    if return_code:
+        raise RuntimeError(
+            f"Siril s'est arrêté avec le code {return_code}. Consultez la sortie de l'application."
+        )
 
 
 def check_siril():

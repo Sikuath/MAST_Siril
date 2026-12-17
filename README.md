@@ -2,7 +2,7 @@
 
 Application web Streamlit pour rechercher des observations astronomiques dans
 MAST (Mikulski Archive for Space Telescopes), télécharger leurs produits FITS
-et lancer des scripts Siril en mode console.
+et ouvrir l'interface graphique de Siril.
 
 ## Fonctionnalités
 
@@ -22,13 +22,14 @@ et lancer des scripts Siril en mode console.
   [`core/dictionary.py`](./core/dictionary.py).
 - Vérification des fichiers FITS téléchargés et organisation par cible, mission
   et identifiant d’observation.
-- Exécution en arrière-plan d’un script Siril `.ssf`, avec affichage de sa
-  sortie dans l’application.
+- Ouverture de l'interface graphique de Siril.
+- Recomposition de trois bandes infrarouges avec palettes prédéfinies ou
+  personnelles et export séparé des couches R, V, B et éventuellement L.
 
 ## Prérequis
 
 - Python 3
-- Siril 1.4.5 avec son exécutable console (`siril-cli`)
+- Siril 1.4.5 avec son interface graphique, sur l'ordinateur exécutant l'application
 - Une connexion Internet pour accéder aux services MAST
 
 L’application et le traitement des mosaïques utilisent les dépendances de
@@ -67,18 +68,18 @@ les arguments à lui passer. La configuration fournie utilise Flatpak sous Linux
 }
 ```
 
-Si `siril-cli` est installé directement et accessible dans le `PATH`, vous
+Si `siril` est installé directement et accessible dans le `PATH`, vous
 pouvez utiliser :
 
 ```json
 {
-  "siril_path": "siril-cli",
+  "siril_path": "siril",
   "siril_args": []
 }
 ```
 
-Adaptez `siril_path` et `siril_args` à votre installation. L’application vérifie
-la disponibilité de Siril depuis la page **Traitement Siril**.
+Adaptez `siril_path` et `siril_args` à votre installation. Une configuration
+existante visant `siril-cli` est adaptée pour lancer `siril` à la place.
 
 ## Utilisation
 
@@ -156,36 +157,51 @@ permet de choisir un autre dossier. Le rapport final est affiché dans le
 terminal, sans créer de fichier de rapport. Le traitement n'est pas lancé
 automatiquement après le téléchargement.
 
-### Recomposition LRVB
+### Recomposition et palettes
 
-Dans **Recomposition LRVB**, choisissez le dossier contenant les mosaïques,
-puis une image pour chacune des couches L, R, V et B. Le bouton **Aligner les
-couches** conserve la couverture de la mosaïque la plus étendue selon son WCS,
-mais règle la grille sur la résolution de pixel la plus faible des quatre
-couches. Les images plus détaillées sont réduites pendant la reprojection, ce qui
-évite de consommer de la mémoire pour une résolution qui serait perdue dans la
-composition. Les zones hors de la grille de référence ne sont pas incluses.
-Vérifiez les unités des fichiers : aucune harmonisation des niveaux ou
-linéarisation inverse n'est appliquée aux données d'entrée déjà linéaires.
+Dans **Recomposition et palettes**, sélectionnez trois mosaïques en indiquant leurs
+longueurs d'onde courte, moyenne et longue : l'ordre est choisi par l'utilisateur,
+il n'est pas déduit automatiquement des filtres. Le bouton **Aligner les couches**
+conserve la couverture de la mosaïque la plus étendue, sur une grille à la
+résolution de pixel la plus faible des trois bandes. Les zones hors de cette grille
+ne sont pas incluses. Après alignement, choisissez une palette prédéfinie et
+ajustez ses cinq coefficients ; l'aperçu est actualisé.
+Ces mélanges sont inspirés des palettes SHO mais utilisent les bandes choisies,
+sans supposer qu'elles correspondent à SII, Hα ou OIII :
 
-Les curseurs règlent les coefficients des couches. La luminance pondérée
-remplace l'intensité RVB, en conservant les proportions des couleurs ; les
-valeurs négatives sont ramenées à zéro et les zones sans couverture commune
-restent invalides. Le résultat est destiné à la visualisation, pas à la
-photométrie. L'aperçu utilise un étirement d'affichage, contrairement au FITS
-exporté. Choisissez son chemin et cliquez sur **Enregistrer le FITS LRVB** :
-un fichier existant n'est pas écrasé.
+```text
+R = R_longue × longue + R_moyenne × moyenne
+V = V_moyenne × moyenne + V_courte × courte
+B = B_courte × courte
+```
 
-### Traitement Siril
+Les coefficients ne sont pas normalisés. Les valeurs négatives après mélange
+sont ramenées à zéro et les pixels sans couverture commune restent invalides.
+Il s'agit de fausses couleurs destinées à la visualisation, pas d'une
+calibration photométrique ; vérifiez les unités, car les niveaux des bandes ne
+sont pas harmonisés. L'étirement ne concerne que l'aperçu. Choisissez un préfixe
+et cliquez sur **Enregistrer les couches FITS** pour obtenir trois FITS 2D
+distincts, suffixés `_R`, `_V` et `_B`. Chaque fichier conserve la grille WCS,
+les noms des sources et les coefficients dans son historique. Un fichier
+existant bloque l'export plutôt que d'être écrasé.
 
-Dans **Traitement Siril**, sélectionnez un script `.ssf`, indiquez un dossier
-de travail existant puis lancez son exécution. Le script est limité à 1 Mo,
-s’exécute avec l’interface console de Siril, et sa sortie est affichée dans
-l’application. Les scripts temporaires sont placés dans le sous-dossier
-`.siril_scripts` du dossier de travail.
+Vous pouvez également choisir une des trois bandes d'entrée comme luminance.
+Elle est enregistrée dans un quatrième FITS `_L` : c'est une copie de la bande
+alignée, sans mélange, écrêtage ni étirement, avec ses propres zones valides et
+son unité FITS si elle est renseignée. Les coefficients de la palette ne
+s'appliquent pas à cette luminance, et elle n'est pas appliquée aux couleurs.
 
-Les données provenant de MAST sont souvent déjà calibrées : vérifiez le contenu
-du script et les étapes de prétraitement avant de l’exécuter.
+Pour réutiliser un mélange, donnez-lui un nom dans **Enregistrer une palette
+personnelle**. Il est conservé dans `~/.config/MAST_Siril/palettes.json` et
+apparaît dans le sélecteur lors de la prochaine interaction. Un nom existant ne
+peut pas être écrasé.
+
+### Ouverture de Siril
+
+Cliquez sur **Ouverture de Siril** pour lancer son interface graphique. Elle
+s'ouvre sur l'ordinateur qui exécute l'application, avec une session graphique
+disponible, pas sur un éventuel ordinateur distant utilisant le navigateur.
+Le bouton **Ouvrir Siril à nouveau** permet de relancer Siril ou de réessayer.
 
 ## Technologies
 

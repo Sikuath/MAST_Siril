@@ -112,6 +112,7 @@ def render_observation_coverage(observations):
             f"{obsid} · {coverage_group(by_id[obsid])}"
         ),
         help="Le pourcentage indique la part de cette observation couverte par chaque filtre.",
+        width=600,
     )
     try:
         reference, filters, common, errors = calculate_coverage(

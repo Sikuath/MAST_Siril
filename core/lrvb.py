@@ -72,9 +72,11 @@ def pixel_scale(wcs):
     return float(np.sqrt(np.prod(np.abs(scales))))
 
 
-def align_mosaics(paths):
-    if len(paths) != len(CHANNELS):
-        raise ValueError("Sélectionnez une mosaïque pour chaque canal LRVB.")
+def align_mosaics(paths, channels=CHANNELS):
+    if not channels or len(paths) != len(channels):
+        if channels == CHANNELS:
+            raise ValueError("Sélectionnez une mosaïque pour chaque canal LRVB.")
+        raise ValueError("Sélectionnez une mosaïque pour chaque couche.")
 
     loaded = {}
     for path in paths:
@@ -134,8 +136,10 @@ def align_mosaics(paths):
         layers.append(aligned[path])
 
     if not common_mask(layers).any():
-        raise ValueError("Les quatre couches n'ont aucun pixel valide en commun.")
-    return layers, reference_header, units, CHANNELS[reference_index]
+        if channels == CHANNELS:
+            raise ValueError("Les quatre couches n'ont aucun pixel valide en commun.")
+        raise ValueError("Les couches n'ont aucun pixel valide en commun.")
+    return layers, reference_header, units, channels[reference_index]
 
 
 def compose_lrvb(layers, coefficients):
@@ -174,17 +178,40 @@ def preview_rgb(rgb, white_level):
     return np.moveaxis((np.clip(scaled, 0, 1) * 255).astype(np.uint8), 0, -1)
 
 
-def save_rgb(path, rgb, reference_header, paths, coefficients):
+def save_rgb_channels(prefix, rgb, header, luminance=None):
+    if rgb.ndim != 3 or rgb.shape[0] != 3:
+        raise ValueError("Trois couches RVB sont nécessaires pour l'export.")
+    if luminance is not None and luminance[0].shape != rgb.shape[1:]:
+        raise ValueError("La luminance doit être alignée sur les couches RVB.")
+    prefix = Path(prefix)
+    if prefix.suffix.lower() in (".fits", ".fit", ".fts"):
+        prefix = prefix.with_suffix("")
+    channels = ("R", "V", "B") if luminance is None else ("R", "V", "B", "L")
+    outputs = tuple(
+        prefix.with_name(f"{prefix.name}_{channel}.fits") for channel in channels
+    )
+    existing = [path for path in outputs if path.exists()]
+    if existing:
+        raise FileExistsError(f"Un ou plusieurs fichiers existent déjà : {existing[0]}")
+
+    for channel, data, output in zip(("R", "V", "B"), rgb, outputs):
+        channel_header = header.copy()
+        channel_header.add_history(f"Channel {channel}")
+        fits.PrimaryHDU(data=data, header=channel_header).writeto(output, overwrite=False)
+    if luminance is not None:
+        data, luminance_header = luminance
+        fits.PrimaryHDU(data=data, header=luminance_header).writeto(outputs[-1], overwrite=False)
+    return outputs
+
+
+def save_rgb_layers(prefix, rgb, reference_header, paths, coefficients):
+    if len(paths) != len(CHANNELS) or len(coefficients) != len(CHANNELS):
+        raise ValueError("Quatre sources et quatre coefficients sont nécessaires.")
     header = WCS(reference_header).celestial.to_header()
-    header["CTYPE3"] = "RGB"
-    header["CRPIX3"] = 1.0
-    header["CRVAL3"] = 1.0
-    header["CDELT3"] = 1.0
-    header["WCSAXES"] = 3
     if reference_header.get("OBJECT"):
         header["OBJECT"] = reference_header["OBJECT"]
-    header.add_history("LRVB composition: RGB scaled to weighted luminance.")
+    header.add_history("LRVB channel scaled to weighted luminance.")
     header.add_history("Negative input values clipped to zero; not photometric.")
     for channel, source, coefficient in zip(CHANNELS, paths, coefficients):
         header.add_history(f"{channel}: {Path(source).name}; coefficient={coefficient:g}")
-    fits.PrimaryHDU(data=rgb, header=header).writeto(path, overwrite=False)
+    return save_rgb_channels(prefix, rgb, header)

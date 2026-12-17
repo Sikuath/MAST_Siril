@@ -5,14 +5,12 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from streamlit.testing.v1 import AppTest
-
 from core.lrvb import (
     align_mosaics,
     compose_lrvb,
     preview_rgb,
     preview_white_level,
-    save_rgb,
+    save_rgb_layers,
     sky_area,
 )
 
@@ -116,15 +114,26 @@ class LrvbTests(unittest.TestCase):
         self.assertLess(preview_rgb(rgb * 0.5, white_level)[0, 0, 0], preview[0, 0, 0])
 
         with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "result.fits"
+            prefix = Path(folder) / "result"
             sources = [Path(f"source_{channel}.fits") for channel in "LRVB"]
-            save_rgb(output, rgb, make_header(), sources, coefficients)
-            with fits.open(output) as hdul:
-                np.testing.assert_allclose(hdul[0].data, rgb)
-                self.assertEqual(WCS(hdul[0].header).celestial.pixel_n_dim, 2)
-                self.assertIn("source_L.fits", str(hdul[0].header["HISTORY"]))
+            outputs = save_rgb_layers(prefix, rgb, make_header(), sources, coefficients)
+            self.assertEqual([path.name for path in outputs], [
+                "result_R.fits", "result_V.fits", "result_B.fits"
+            ])
+            for index, (channel, output) in enumerate(zip("RVB", outputs)):
+                with fits.open(output) as hdul:
+                    np.testing.assert_allclose(hdul[0].data, rgb[index])
+                    self.assertEqual(hdul[0].data.ndim, 2)
+                    self.assertEqual(WCS(hdul[0].header).celestial.pixel_n_dim, 2)
+                    self.assertIn(f"Channel {channel}", str(hdul[0].header["HISTORY"]))
+                    self.assertIn("source_L.fits", str(hdul[0].header["HISTORY"]))
             with self.assertRaises(OSError):
-                save_rgb(output, rgb, make_header(), sources, coefficients)
+                save_rgb_layers(prefix, rgb, make_header(), sources, coefficients)
+            blocked_prefix = Path(folder) / "blocked"
+            (Path(folder) / "blocked_V.fits").touch()
+            with self.assertRaises(FileExistsError):
+                save_rgb_layers(blocked_prefix, rgb, make_header(), sources, coefficients)
+            self.assertFalse((Path(folder) / "blocked_R.fits").exists())
 
     def test_missing_celestial_wcs_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -143,29 +152,6 @@ class LrvbTests(unittest.TestCase):
             fits.writeto(other, np.ones((5, 5)), distant_header)
             with self.assertRaisesRegex(ValueError, "aucun pixel valide en commun"):
                 align_mosaics([red, red, other, red])
-
-    def test_page_prepares_selected_layers_and_saves_fits(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recomposition_lrvb.py"
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "source_mosaic.fits"
-            fits.writeto(source, np.ones((5, 5), dtype=np.float32), make_header())
-            app = AppTest.from_file(str(page)).run()
-            app.text_input[0].set_value(folder).run()
-            for selectbox in app.selectbox:
-                selectbox.select(source)
-            app.button[0].click().run()
-            self.assertFalse(app.exception)
-            self.assertTrue(
-                any("Grille de référence : couche L" in item.value for item in app.caption)
-            )
-            self.assertEqual(len(app.slider), 4)
-            app.slider[0].set_value(0.5)
-            app.button[1].click().run()
-            self.assertFalse(app.exception)
-            self.assertTrue((Path(folder) / "LRVB.fits").is_file())
-            with fits.open(Path(folder) / "LRVB.fits") as hdul:
-                np.testing.assert_allclose(hdul[0].data, 0.5)
-
 
 if __name__ == "__main__":
     unittest.main()
