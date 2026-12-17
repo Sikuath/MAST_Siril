@@ -1,30 +1,94 @@
 import json
+import os
 import shutil
+import stat
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
 import streamlit as st
+
+from core.mast import DEFAULT_DOWNLOAD_DIR
 
 APP_VERSION = "0.3"
 MAX_SCRIPT_SIZE = 1024 * 1024
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
 _JOBS = {}
 _JOBS_LOCK = threading.Lock()
+_CONFIG_LOCK = threading.RLock()
 
 
-def _configured_command():
+def _read_config():
     try:
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Configuration Siril illisible ({CONFIG_PATH}) : {exc}") from exc
+        raise RuntimeError(f"Configuration illisible ({CONFIG_PATH}) : {exc}") from exc
 
+    if not isinstance(config, dict):
+        raise RuntimeError("config.json doit contenir un objet JSON.")
+    return config
+
+
+def load_siril_settings():
+    config = _read_config()
     executable = config.get("siril_path")
     args = config.get("siril_args", [])
-    if not executable or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+    if (
+        not isinstance(executable, str) or not executable.strip()
+        or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args)
+    ):
         raise RuntimeError("config.json doit définir siril_path et une liste siril_args.")
+    return config
 
-    return [str(executable), *args]
+
+def get_data_directory():
+    config = _read_config()
+    directory = config.get("data_directory", DEFAULT_DOWNLOAD_DIR)
+    if not isinstance(directory, str) or not directory.strip():
+        raise RuntimeError("config.json doit définir un dossier de données non vide.")
+    return str(Path(directory.strip()).expanduser())
+
+
+def _write_config(config):
+    temporary_path = None
+    try:
+        mode = stat.S_IMODE(CONFIG_PATH.stat().st_mode)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=CONFIG_PATH.parent, delete=False
+        ) as file:
+            temporary_path = Path(file.name)
+            os.chmod(temporary_path, mode)
+            json.dump(config, file, ensure_ascii=False, indent=4, allow_nan=False)
+            file.write("\n")
+        os.replace(temporary_path, CONFIG_PATH)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def save_siril_settings(executable, args, data_directory=None):
+    if (
+        not isinstance(executable, str) or not executable.strip()
+        or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args)
+    ):
+        raise ValueError("Indiquez un exécutable et une liste d'arguments textuels.")
+    if data_directory is not None and (
+        not isinstance(data_directory, str) or not data_directory.strip()
+    ):
+        raise ValueError("Indiquez un dossier de données non vide.")
+    with _CONFIG_LOCK:
+        config = load_siril_settings()
+        config["siril_path"] = executable.strip()
+        config["siril_args"] = args
+        if data_directory is not None:
+            config["data_directory"] = data_directory.strip()
+        _write_config(config)
+
+
+def _configured_command():
+    config = load_siril_settings()
+    return [config["siril_path"], *config.get("siril_args", [])]
 
 
 def load_siril_config():

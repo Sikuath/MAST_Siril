@@ -1,12 +1,11 @@
 import json
-import os
-import tempfile
 from pathlib import Path
 
 import numpy as np
 from astropy.wcs import WCS
 
 from core.lrvb import common_mask, save_rgb_channels
+from core import siril
 
 
 CHANNELS = ("Courte", "Moyenne", "Longue")
@@ -54,18 +53,7 @@ def compose_palette(layers, coefficients):
     return rgb
 
 
-def palette_file():
-    return Path.home() / ".config" / "MAST_Siril" / "palettes.json"
-
-
-def load_palettes(path):
-    path = Path(path)
-    try:
-        file = path.open(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    with file:
-        data = json.load(file)
+def _validate_palettes(data):
     if not isinstance(data, dict):
         raise ValueError("Le fichier de palettes doit contenir un objet JSON.")
     result = {}
@@ -76,29 +64,78 @@ def load_palettes(path):
     return result
 
 
-def save_palette(path, name, coefficients):
+def _palettes_from_config(config):
+    palettes = _validate_palettes(config.get("personal_palettes", {}))
+    imported = config.get("legacy_palettes_imported", False)
+    if not isinstance(imported, bool):
+        raise ValueError("Indicateur d'import des anciennes palettes invalide.")
+    if imported:
+        return palettes, False
+    legacy = Path.home() / ".config" / "MAST_Siril" / "palettes.json"
+    try:
+        file = legacy.open(encoding="utf-8")
+    except FileNotFoundError:
+        return palettes, False
+    with file:
+        old_palettes = _validate_palettes(json.load(file))
+    for name, coefficients in old_palettes.items():
+        if name in palettes and palettes[name] != coefficients:
+            raise ValueError(f"Conflit entre les palettes personnelles « {name} ».")
+        palettes[name] = coefficients
+    config["personal_palettes"] = palettes
+    config["legacy_palettes_imported"] = True
+    return palettes, True
+
+
+def load_palettes():
+    with siril._CONFIG_LOCK:
+        config = siril._read_config()
+        palettes, migrated = _palettes_from_config(config)
+        if migrated:
+            siril._write_config(config)
+    return palettes
+
+
+def save_palette(name, coefficients):
     name = name.strip()
     if not name or name in PRESETS:
         raise ValueError("Choisissez un nom non vide différent des palettes prédéfinies.")
     coefficients = validate_coefficients(coefficients)
-    path = Path(path)
-    palettes = load_palettes(path)
-    if name in palettes:
-        raise ValueError("Une palette personnelle porte déjà ce nom.")
-    palettes[name] = coefficients
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
-        ) as file:
-            temporary_path = Path(file.name)
-            json.dump(palettes, file, ensure_ascii=False, indent=2, allow_nan=False)
-            file.write("\n")
-        os.replace(temporary_path, path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    with siril._CONFIG_LOCK:
+        config = siril._read_config()
+        palettes, _ = _palettes_from_config(config)
+        if name in palettes:
+            raise ValueError("Une palette personnelle porte déjà ce nom.")
+        palettes[name] = coefficients
+        config["personal_palettes"] = palettes
+        siril._write_config(config)
+
+
+def rename_palette(name, new_name):
+    new_name = new_name.strip()
+    if not new_name or new_name in PRESETS:
+        raise ValueError("Choisissez un nom non vide différent des palettes prédéfinies.")
+    with siril._CONFIG_LOCK:
+        config = siril._read_config()
+        palettes, _ = _palettes_from_config(config)
+        if name not in palettes:
+            raise ValueError("Cette palette personnelle n'existe plus.")
+        if new_name in palettes:
+            raise ValueError("Une palette personnelle porte déjà ce nom.")
+        palettes[new_name] = palettes.pop(name)
+        config["personal_palettes"] = palettes
+        siril._write_config(config)
+
+
+def delete_palette(name):
+    with siril._CONFIG_LOCK:
+        config = siril._read_config()
+        palettes, _ = _palettes_from_config(config)
+        if name not in palettes:
+            raise ValueError("Cette palette personnelle n'existe plus.")
+        del palettes[name]
+        config["personal_palettes"] = palettes
+        siril._write_config(config)
 
 
 def save_palette_rgb(

@@ -4,7 +4,8 @@ import numpy as np
 import streamlit as st
 
 from core.lrvb import align_mosaics, common_mask, preview_rgb, preview_white_level
-from core.mast import DEFAULT_DOWNLOAD_DIR
+from core import siril
+from core.siril import get_data_directory
 from core.palettes import (
     CHANNELS,
     COEFFICIENT_LABELS,
@@ -12,7 +13,6 @@ from core.palettes import (
     compose_palette,
     load_palettes,
     luminance_from_band,
-    palette_file,
     save_palette,
     save_palette_rgb,
 )
@@ -30,10 +30,15 @@ def render():
         "résolution la plus faible. Les valeurs négatives du mélange sont ramenées à zéro. "
         "La luminance facultative est exportée séparément, sans être appliquée aux couleurs."
     )
+    try:
+        default_directory = get_data_directory()
+    except RuntimeError as exc:
+        st.error(f"Configuration du dossier de données invalide : {exc}")
+        return
     folder = Path(st.text_input(
         "Dossier des mosaïques",
         value=st.session_state.get(
-            "mosaic_output_dir", st.session_state.get("download_root", DEFAULT_DOWNLOAD_DIR)
+            "mosaic_output_dir", st.session_state.get("download_root", default_directory)
         ),
     )).expanduser()
     if not folder.is_dir():
@@ -102,13 +107,16 @@ def render():
             "Vérifiez leur compatibilité avant d'interpréter le résultat."
         )
 
-    path = palette_file()
     try:
-        personal = load_palettes(path)
-    except (OSError, ValueError) as exc:
-        st.error(f"Impossible de charger les palettes personnelles ({path}) : {exc}")
+        personal = load_palettes()
+    except (OSError, RuntimeError, ValueError) as exc:
+        st.error(f"Impossible de charger les palettes personnelles ({siril.CONFIG_PATH}) : {exc}")
         return
     palettes = {**PRESETS, **personal}
+    if st.session_state.get("palette_choice") not in palettes:
+        st.session_state["palette_choice"] = "Équilibrée"
+        for index, value in enumerate(PRESETS["Équilibrée"]):
+            st.session_state[f"palette_coefficient_{index}"] = value
     for index, value in enumerate(PRESETS["Équilibrée"]):
         st.session_state.setdefault(f"palette_coefficient_{index}", value)
 
@@ -149,11 +157,11 @@ def render():
             save = st.form_submit_button("Enregistrer la palette")
         if save:
             try:
-                save_palette(path, name, coefficients)
-            except (OSError, ValueError) as exc:
+                save_palette(name, coefficients)
+            except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Impossible d'enregistrer la palette : {exc}")
             else:
-                st.success(f"Palette « {name.strip()} » enregistrée dans {path}.")
+                st.success(f"Palette « {name.strip()} » enregistrée dans {siril.CONFIG_PATH}.")
 
     luminance_choice = st.selectbox(
         "Couche de luminance facultative",

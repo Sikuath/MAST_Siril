@@ -3,10 +3,12 @@ from pathlib import Path
 import streamlit as st
 
 
-def render_sidebar():
+def render_sidebar(configuration_page=None):
     with st.sidebar:
         st.title("🔭 MAST Siril")
         st.caption("Explorer les observations des télescopes spaciaux, récupérer les fichiers pour les traiter")
+        if configuration_page is not None:
+            st.page_link(configuration_page, label="Configuration", icon="⚙️")
         st.divider()
         st.subheader("Documentation")
         documentation_dir = Path(__file__).resolve().parent.parent / "documentation"

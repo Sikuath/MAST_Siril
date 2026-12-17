@@ -1,4 +1,10 @@
 {
     "siril_path": "/usr/bin/flatpak",
-    "siril_args": ["run", "--command=siril", "org.siril.Siril"]
+    "siril_args": [
+        "run",
+        "--command=siril",
+        "org.siril.Siril"
+    ],
+    "data_directory": "/home/yoye/Astro/MAST",
+    "personal_palettes": {}
 }

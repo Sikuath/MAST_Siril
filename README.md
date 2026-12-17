@@ -56,15 +56,22 @@ streamlit run app.py
 
 Streamlit affiche l’adresse locale à ouvrir dans un navigateur.
 
-## Configuration de Siril
+## Configuration
 
-Le fichier [`config.json`](./config.json) définit le chemin de l’exécutable et
-les arguments à lui passer. La configuration fournie utilise Flatpak sous Linux :
+Le fichier [`config.json`](./config.json) définit le dossier des données,
+le chemin de l’exécutable Siril et ses arguments. Vous pouvez les modifier dans
+**Configuration**, sous la présentation MAST Siril dans la barre latérale ; les
+arguments sont saisis sous forme de liste JSON.
+Les modifications sont enregistrées dans ce fichier et partagées entre les
+sessions de l'application. Le dossier sert de valeur par défaut aux téléchargements
+et aux traitements ; les dossiers choisis pour une opération restent utilisables.
+La configuration fournie utilise Flatpak sous Linux :
 
 ```json
 {
   "siril_path": "/usr/bin/flatpak",
-  "siril_args": ["run", "--command=siril", "org.siril.Siril"]
+  "siril_args": ["run", "--command=siril", "org.siril.Siril"],
+  "data_directory": "~/Astro/MAST"
 }
 ```
 
@@ -124,7 +131,7 @@ Dans **Recherche MAST** :
 Des pages de [documentation par télescope](./documentation/README.md) sont
 accessibles dans le bandeau latéral ; certaines restent à compléter.
 
-Par défaut, les fichiers sont enregistrés sous `~/Astro/MAST`, dans une
+Par défaut, les fichiers sont enregistrés dans le dossier configuré, dans une
 arborescence `cible/mission/observation`. Le dossier de téléchargement peut être
 modifié dans le formulaire. Un produit déjà présent et valide n’est pas
 téléchargé à nouveau.
@@ -192,9 +199,16 @@ son unité FITS si elle est renseignée. Les coefficients de la palette ne
 s'appliquent pas à cette luminance, et elle n'est pas appliquée aux couleurs.
 
 Pour réutiliser un mélange, donnez-lui un nom dans **Enregistrer une palette
-personnelle**. Il est conservé dans `~/.config/MAST_Siril/palettes.json` et
-apparaît dans le sélecteur lors de la prochaine interaction. Un nom existant ne
-peut pas être écrasé.
+personnelle**. Il est conservé dans `personal_palettes` de
+[`config.json`](./config.json), partagé entre les sessions, et apparaît dans le
+sélecteur lors de la prochaine interaction. Un nom existant ne peut pas être
+écrasé. Dans **Configuration**, vous pouvez renommer ou supprimer une palette
+personnelle ; la suppression nécessite une confirmation. Les palettes
+prédéfinies ne sont pas modifiables. Les palettes de l'ancien fichier
+`~/.config/MAST_Siril/palettes.json`
+sont importées une fois à l'ouverture des palettes ; le fichier d'origine est
+conservé. Un conflit de nom avec des coefficients différents est signalé sans
+écraser les données.
 
 ### Ouverture de Siril
 

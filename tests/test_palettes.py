@@ -10,12 +10,15 @@ from astropy.wcs import WCS
 from streamlit.testing.v1 import AppTest
 
 from core.lrvb import align_mosaics
+from core.siril import save_siril_settings
 from core.palettes import (
     CHANNELS,
     PRESETS,
     compose_palette,
+    delete_palette,
     load_palettes,
     luminance_from_band,
+    rename_palette,
     save_palette,
     save_palette_rgb,
 )
@@ -35,18 +38,83 @@ class PaletteTests(unittest.TestCase):
             compose_palette([short, middle, long], (0, 1, 2, 0, 1))
 
     def test_personal_palettes_persist_reject_duplicates_and_invalid_files(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "config" / "palettes.json"
-            save_palette(path, "Ma palette", PRESETS["Or et bleu"])
-            self.assertEqual(load_palettes(path)["Ma palette"], PRESETS["Or et bleu"])
-            for name in ("Ma palette", "Équilibrée", "  "):
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({
+                "siril_path": "siril", "siril_args": [], "other": "conservé"
+            }), encoding="utf-8")
+            with patch("core.siril.CONFIG_PATH", path):
+                save_palette("Ma palette", PRESETS["Or et bleu"])
+                self.assertEqual(load_palettes()["Ma palette"], PRESETS["Or et bleu"])
+                save_siril_settings("siril", ["--test"], folder)
+                config = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(config["other"], "conservé")
+                self.assertEqual(config["personal_palettes"]["Ma palette"], list(PRESETS["Or et bleu"]))
+                for name in ("Ma palette", "Équilibrée", "  "):
+                    with self.assertRaises(ValueError):
+                        save_palette(name, PRESETS["Équilibrée"])
+                config["personal_palettes"] = {"Cassée": [0, 0, 0, 0, 2]}
+                path.write_text(json.dumps(config), encoding="utf-8")
                 with self.assertRaises(ValueError):
-                    save_palette(path, name, PRESETS["Équilibrée"])
-            path.write_text(json.dumps({"Cassée": [0, 0, 0, 0, 2]}), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                load_palettes(path)
-            with self.assertRaises(ValueError):
-                save_palette(path, "Autre", PRESETS["Équilibrée"])
+                    load_palettes()
+                with self.assertRaises(ValueError):
+                    save_palette("Autre", PRESETS["Équilibrée"])
+
+    def test_imports_old_palettes_once_without_overwriting_conflicts(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            path = Path(folder) / "config.json"
+            config = {"siril_path": "siril", "siril_args": [], "personal_palettes": {}}
+            path.write_text(json.dumps(config), encoding="utf-8")
+            legacy = Path(folder) / ".config/MAST_Siril/palettes.json"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text(json.dumps({"Ancienne": PRESETS["Or et bleu"]}), encoding="utf-8")
+            with patch("core.siril.CONFIG_PATH", path):
+                self.assertEqual(load_palettes()["Ancienne"], PRESETS["Or et bleu"])
+                migrated = json.loads(path.read_text())
+                self.assertEqual(migrated["personal_palettes"]["Ancienne"], list(PRESETS["Or et bleu"]))
+                self.assertTrue(migrated["legacy_palettes_imported"])
+                self.assertTrue(legacy.exists())
+                legacy.write_text("invalid", encoding="utf-8")
+                self.assertEqual(load_palettes()["Ancienne"], PRESETS["Or et bleu"])
+
+                config["personal_palettes"]["Ancienne"] = list(PRESETS["Équilibrée"])
+                path.write_text(json.dumps(config), encoding="utf-8")
+                legacy.write_text(json.dumps({"Ancienne": PRESETS["Or et bleu"]}), encoding="utf-8")
+                previous = path.read_text()
+                with self.assertRaisesRegex(ValueError, "Conflit"):
+                    load_palettes()
+                self.assertEqual(path.read_text(), previous)
+
+    def test_rename_and_delete_preserve_settings_and_validate_names(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            path = Path(folder) / "config.json"
+            original = {
+                "siril_path": "siril",
+                "data_directory": folder,
+                "personal_palettes": {
+                    "Première": list(PRESETS["Or et bleu"]),
+                    "Deuxième": list(PRESETS["Équilibrée"]),
+                },
+            }
+            path.write_text(json.dumps(original), encoding="utf-8")
+            with patch("core.siril.CONFIG_PATH", path):
+                for new_name in ("", "  ", "Deuxième", "Équilibrée", "Première"):
+                    with self.assertRaises(ValueError):
+                        rename_palette("Première", new_name)
+                    self.assertEqual(json.loads(path.read_text()), original)
+                with self.assertRaises(ValueError):
+                    rename_palette("Absente", "Nouveau")
+                with self.assertRaises(ValueError):
+                    delete_palette("Équilibrée")
+                self.assertEqual(json.loads(path.read_text()), original)
+                rename_palette("Première", "  Nouveau  ")
+                result = json.loads(path.read_text())
+                self.assertEqual(result["personal_palettes"]["Nouveau"], original["personal_palettes"]["Première"])
+                self.assertEqual(result["data_directory"], folder)
+                delete_palette("Nouveau")
+                self.assertEqual(set(load_palettes()), {"Deuxième"})
+                with self.assertRaises(ValueError):
+                    delete_palette("Nouveau")
 
     def test_three_layer_alignment_and_fits_export(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -105,33 +173,39 @@ class PaletteTests(unittest.TestCase):
     def test_page_exports_selected_band_as_luminance(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
-            sources = [Path(folder) / f"{index}_mosaic.fits" for index in range(3)]
-            values = [2, -1, 4]
-            for index, source in enumerate(sources):
-                fits.writeto(
-                    source, np.full((5, 5), values[index], dtype=np.float32), make_header()
-                )
-            app = AppTest.from_file(str(page)).run()
-            app.text_input[0].set_value(folder).run()
-            for selectbox, source in zip(app.selectbox, sources):
-                selectbox.select(source)
-            app.button[0].click().run()
-            for index, channel in enumerate(CHANNELS):
-                app.selectbox[4].select(channel).run()
-                app.text_input[2].set_value(str(Path(folder) / f"result_{index}"))
-                app.button[2].click().run()
-                self.assertFalse(app.exception)
-                self.assertFalse(app.error)
-                with fits.open(Path(folder) / f"result_{index}_L.fits") as hdul:
-                    np.testing.assert_allclose(hdul[0].data, values[index])
-                    self.assertIn(f"{index}_mosaic.fits", str(hdul[0].header["HISTORY"]))
-                for color, expected in zip("RVB", [3, 0, 2]):
-                    with fits.open(Path(folder) / f"result_{index}_{color}.fits") as hdul:
-                        np.testing.assert_allclose(hdul[0].data, expected)
+            config = Path(folder) / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            with patch("core.siril.CONFIG_PATH", config):
+                sources = [Path(folder) / f"{index}_mosaic.fits" for index in range(3)]
+                values = [2, -1, 4]
+                for index, source in enumerate(sources):
+                    fits.writeto(
+                        source, np.full((5, 5), values[index], dtype=np.float32), make_header()
+                    )
+                app = AppTest.from_file(str(page)).run()
+                app.text_input[0].set_value(folder).run()
+                for selectbox, source in zip(app.selectbox, sources):
+                    selectbox.select(source)
+                app.button[0].click().run()
+                for index, channel in enumerate(CHANNELS):
+                    app.selectbox[4].select(channel).run()
+                    app.text_input[2].set_value(str(Path(folder) / f"result_{index}"))
+                    app.button[2].click().run()
+                    self.assertFalse(app.exception)
+                    self.assertFalse(app.error)
+                    with fits.open(Path(folder) / f"result_{index}_L.fits") as hdul:
+                        np.testing.assert_allclose(hdul[0].data, values[index])
+                        self.assertIn(f"{index}_mosaic.fits", str(hdul[0].header["HISTORY"]))
+                    for color, expected in zip("RVB", [3, 0, 2]):
+                        with fits.open(Path(folder) / f"result_{index}_{color}.fits") as hdul:
+                            np.testing.assert_allclose(hdul[0].data, expected)
 
     def test_page_saves_and_reuses_personal_palette_and_exports(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            config = Path(folder) / "config.json"
+            config.write_text(json.dumps({"siril_path": "siril", "data_directory": folder}))
+            self.enterContext(patch("core.siril.CONFIG_PATH", config))
             source = Path(folder) / "source_mosaic.fits"
             fits.writeto(source, np.ones((5, 5), dtype=np.float32), make_header())
             app = AppTest.from_file(str(page)).run()
@@ -148,7 +222,7 @@ class PaletteTests(unittest.TestCase):
             app.button[1].click().run()
             self.assertFalse(app.exception)
             self.assertEqual(
-                load_palettes(Path(folder) / ".config/MAST_Siril/palettes.json")["Ma palette"][0],
+                load_palettes()["Ma palette"][0],
                 0.42,
             )
             app.selectbox[3].select("Équilibrée").run()
@@ -173,6 +247,14 @@ class PaletteTests(unittest.TestCase):
             restarted.selectbox[3].select("Ma palette").run()
             self.assertFalse(restarted.exception)
             self.assertEqual(restarted.slider[0].value, 0.42)
+            rename_palette("Ma palette", "Nouveau nom")
+            restarted.run()
+            self.assertFalse(restarted.exception)
+            self.assertFalse(restarted.error)
+            self.assertEqual(restarted.selectbox[3].value, "Équilibrée")
+            self.assertEqual(
+                [slider.value for slider in restarted.slider], list(PRESETS["Équilibrée"])
+            )
 
 
 if __name__ == "__main__":

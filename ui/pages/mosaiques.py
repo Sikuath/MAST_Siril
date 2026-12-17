@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from core.mast import DEFAULT_DOWNLOAD_DIR
+from core.siril import get_data_directory
 
 
 MOSAIC_SCRIPT = (
@@ -59,10 +59,15 @@ def render():
         "Assemblez les images de JWST téléchargées depuis MAST. "
         "Les fichiers sont regroupés par cible, instrument, filtre, mode et unité."
     )
+    try:
+        default_directory = get_data_directory()
+    except RuntimeError as exc:
+        st.error(f"Configuration du dossier de données invalide : {exc}")
+        return
 
     source_folder = st.text_input(
         "Dossier contenant les images JWST",
-        value=str(Path(DEFAULT_DOWNLOAD_DIR).expanduser()),
+        value=st.session_state.get("download_root", default_directory),
         help="Le dossier est parcouru récursivement à la recherche des fichiers *_i2d.fits.",
     )
     output_folder = st.text_input(

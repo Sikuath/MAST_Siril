@@ -19,7 +19,6 @@ from core.downloads import (
     load_pending_download,
 )
 from core.mast import (
-    DEFAULT_DOWNLOAD_DIR,
     MISSIONS,
     MastRequestCancellation,
     MastRequestCancelled,
@@ -42,6 +41,7 @@ from core.mast import (
     search_observations,
 )
 from core.product_selection import select_jwst_products
+from core.siril import get_data_directory
 from telescope.JWST.download_JWST import exposure_identifiers
 
 
@@ -328,6 +328,11 @@ def render():
         "Recherchez des observations spatiales, choisissez les produits FITS, "
         "téléchargez-les pour en faire des mosaïques et lancer Siril 1.4.5 pour les traiter."
     )
+    try:
+        default_directory = get_data_directory()
+    except RuntimeError as exc:
+        st.error(f"Configuration du dossier de données invalide : {exc}")
+        return
 
     with st.form("search_form"):
         col1, col2 = st.columns([3, 1])
@@ -356,7 +361,7 @@ def render():
         )
         download_root = col4.text_input(
             "Dossier de téléchargement",
-            value=DEFAULT_DOWNLOAD_DIR,
+            value=default_directory,
         )
         search_button = st.form_submit_button("🔍 Rechercher dans MAST", type="primary")
 
@@ -685,12 +690,12 @@ def render():
     render_download_controls(
         products,
         selected_indices,
-        st.session_state.get("download_root", DEFAULT_DOWNLOAD_DIR),
+        st.session_state.get("download_root", default_directory),
         st.session_state.get("canonical", "cible"),
     )
 
     data_root = Path(
-        st.session_state.get("download_root", DEFAULT_DOWNLOAD_DIR)
+        st.session_state.get("download_root", default_directory)
     ).expanduser()
     if data_root.is_dir() and st.button("📂 Ouvrir le dossier des données"):
         opener = shutil.which("xdg-open")
