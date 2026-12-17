@@ -1,5 +1,6 @@
 from collections import Counter
 from datetime import datetime, timedelta
+import html
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import streamlit as st
 
 from ui.coverage import render_observation_coverage
 from core.downloads import (
+    MAX_PARALLEL_DOWNLOADS,
     PENDING_DOWNLOAD_FILE,
     DownloadJob,
     discard_pending_download,
@@ -214,10 +216,10 @@ def render_download_controls(products, selected_indices, root, target):
     parallel = False
     if products:
         parallel = st.checkbox(
-            "Téléchargement parallèle (8 fichiers maximum)",
+            f"Téléchargement parallèle ({MAX_PARALLEL_DOWNLOADS} fichiers maximum)",
             key="parallel_download",
             disabled=running,
-            help="Télécharge jusqu'à 8 fichiers simultanément ; le débit dépend de MAST et de votre connexion.",
+            help=f"Télécharge jusqu'à {MAX_PARALLEL_DOWNLOADS} fichiers simultanément ; le débit dépend de MAST et de votre connexion.",
         )
     if products and st.button(
         "⬇️ Télécharger la sélection", type="primary", disabled=running
@@ -266,22 +268,28 @@ def render_download_controls(products, selected_indices, root, target):
             .properties(height=130)
         )
         st.altair_chart(chart, width="stretch")
+        if job.parallel:
+            finished = state["downloaded"] + state["skipped"] + len(state["errors"])
+            st.write(
+                f"**Téléchargement parallèle :** {finished}/{state['total']} traité(s), "
+                f"{len(state['active_files'])} en cours."
+            )
+        else:
+            st.write(
+                f"**Téléchargement {state['count']}/{state['total']} :** "
+                f"{state['filename']}"
+            )
+        if state["active_files"]:
+            terminal_text = "\n".join(state["active_files"])
+            st.markdown(
+                '<div class="mosaic-terminal"><pre>'
+                f"{html.escape(terminal_text)}"
+                "</pre></div>",
+                unsafe_allow_html=True,
+            )
         if job.cancellation.cancelled:
             st.info("Arrêt du téléchargement en cours…")
         else:
-            if job.parallel:
-                finished = state["downloaded"] + state["skipped"] + len(state["errors"])
-                st.write(
-                    f"**Téléchargement parallèle :** {finished}/{state['total']} traité(s), "
-                    f"{len(state['active_files'])} en cours."
-                )
-                for filename in state["active_files"]:
-                    st.text(filename)
-            else:
-                st.write(
-                    f"**Téléchargement {state['count']}/{state['total']} :** "
-                    f"{state['filename']}"
-                )
             pause_col, stop_col = st.columns(2)
             if pause_col.button("⏸ Mettre en pause", key="pause_download"):
                 job.pause()

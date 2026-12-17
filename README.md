@@ -111,8 +111,9 @@ Dans **Recherche MAST** :
    mesure de qualité scientifique. Les previews ne sont pas les fichiers
    scientifiques utilisés pour les mosaïques. Pendant le téléchargement, un
    graphique affiche le débit réseau mesuré sur les 60 dernières secondes.
-   L'option **Téléchargement parallèle** permet de télécharger jusqu'à huit
-   fichiers simultanément ; le débit obtenu dépend de MAST et de votre connexion.
+   Un terminal défilant affiche les fichiers en cours. L'option
+   **Téléchargement parallèle** permet de télécharger jusqu'à 100 fichiers
+   simultanément ; le débit obtenu dépend de MAST et de votre connexion.
    Ce choix est conservé lors d'une reprise après pause ou interruption.
    **Arrêter le téléchargement** interrompt la sélection : les fichiers déjà
    terminés restent disponibles et les fichiers partiels sont supprimés. L'arrêt peut

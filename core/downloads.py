@@ -11,7 +11,7 @@ from core.mast import (
 )
 
 PENDING_DOWNLOAD_FILE = Path.home() / ".mast_siril" / "pending_download.json"
-MAX_PARALLEL_DOWNLOADS = 8
+MAX_PARALLEL_DOWNLOADS = 100
 _active_jobs = set()
 
 
