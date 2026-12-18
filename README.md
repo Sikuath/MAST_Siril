@@ -99,7 +99,8 @@ Dans **Recherche MAST** :
 2. Choisissez une mission et un rayon de recherche, puis lancez la recherche.
    Le bouton **Arrêter la recherche MAST** permet de l’annuler pendant son
    exécution.
-3. Sélectionnez les observations d’images de niveau de calibration 2 ou 3 et
+3. Cliquez sur une ligne pour afficher son aperçu ; la ligne active apparaît en
+   bleu clair. Cochez les observations d’images de niveau de calibration 2 ou 3 et
    comparez leurs empreintes dans **Couverture des filtres**. Choisissez une
    observation comme zone de référence : la carte et les pourcentages montrent
    la couverture estimée de chaque groupe et la zone commune. Les observations

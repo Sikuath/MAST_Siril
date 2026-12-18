@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; color: #f4f7ff; font: 14px sans-serif; }
+    .table-container {
+      max-height: 360px;
+      overflow: auto;
+      border: 1px solid rgba(210, 225, 255, .18);
+      border-radius: 12px;
+    }
+    table { border-collapse: collapse; width: 100%; text-align: left; }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(210, 225, 255, .12);
+      white-space: nowrap;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    th { position: sticky; top: 0; background: #101a2d; z-index: 1; }
+    th button {
+      padding: 0;
+      border: 0;
+      color: inherit;
+      background: none;
+      font: inherit;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover { background: rgba(118, 169, 255, .18); }
+    tbody tr[aria-selected="true"] { background: #b9dcff; color: #10243d; }
+    tbody tr:focus-visible { outline: 2px solid #76a9ff; outline-offset: -2px; }
+    input { accent-color: #4c83ed; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="table-container">
+    <table aria-label="Observations MAST">
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <script>
+    const container = document.querySelector(".table-container");
+    const head = document.querySelector("thead");
+    const body = document.querySelector("tbody");
+    let args;
+    let sortKey = null;
+    let sortAscending = true;
+
+    function send(type, data) {
+      window.parent.postMessage({isStreamlitMessage: true, type, ...data}, "*");
+    }
+
+    function updateSelection() {
+      for (const row of body.rows) {
+        row.setAttribute("aria-selected", String(Number(row.dataset.index) === args.preview_index));
+      }
+    }
+
+    function notify() {
+      send("streamlit:setComponentValue", {
+        value: {preview_index: args.preview_index, selected_ids: args.selected_ids},
+        dataType: "json"
+      });
+    }
+
+    function sortRows() {
+      const rows = Array.from(body.rows);
+      if (sortKey !== null) {
+        rows.sort((a, b) => {
+          const first = args.rows[Number(a.dataset.index)][sortKey] ?? "";
+          const second = args.rows[Number(b.dataset.index)][sortKey] ?? "";
+          const comparison = typeof first === "number" && typeof second === "number"
+            ? first - second
+            : String(first).localeCompare(String(second), "fr", {numeric: true});
+          return sortAscending ? comparison : -comparison;
+        });
+      }
+      body.append(...rows);
+    }
+
+    function render() {
+      const scrollTop = container.scrollTop;
+      const scrollLeft = container.scrollLeft;
+      head.replaceChildren();
+      body.replaceChildren();
+      const header = head.insertRow();
+      for (const label of ["Télécharger", ...Object.keys(args.rows[0] || {})]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        if (label === "Télécharger") {
+          cell.textContent = label;
+        } else {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = label;
+          button.setAttribute("aria-label", `Trier par ${label}`);
+          button.addEventListener("click", () => {
+            sortAscending = sortKey === label ? !sortAscending : true;
+            sortKey = label;
+            sortRows();
+          });
+          cell.appendChild(button);
+        }
+        header.appendChild(cell);
+      }
+      args.rows.forEach((observation, index) => {
+        const row = body.insertRow();
+        row.dataset.index = index;
+        row.tabIndex = 0;
+        row.setAttribute("aria-label", `Aperçu de l'observation ${observation.obsid}`);
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = args.selected_ids.includes(observation.obsid);
+        checkbox.setAttribute("aria-label", `Télécharger l'observation ${observation.obsid}`);
+        checkbox.addEventListener("click", event => event.stopPropagation());
+        checkbox.addEventListener("change", () => {
+          args.selected_ids = args.selected_ids.filter(id => id !== observation.obsid);
+          if (checkbox.checked) args.selected_ids.push(observation.obsid);
+          notify();
+        });
+        row.insertCell().appendChild(checkbox);
+        for (const value of Object.values(observation)) {
+          const cell = row.insertCell();
+          cell.textContent = value == null ? "" : String(value);
+          cell.title = cell.textContent;
+        }
+        function selectRow() {
+          args.preview_index = index;
+          updateSelection();
+          notify();
+        }
+        row.addEventListener("click", selectRow);
+        row.addEventListener("keydown", event => {
+          if (event.target === row && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            selectRow();
+          }
+        });
+      });
+      sortRows();
+      updateSelection();
+      container.scrollTop = scrollTop;
+      container.scrollLeft = scrollLeft;
+      send("streamlit:setFrameHeight", {height: Math.min(container.scrollHeight + 2, 362)});
+    }
+
+    window.addEventListener("message", event => {
+      if (event.data.type !== "streamlit:render") return;
+      const next = event.data.args;
+      if (!args || JSON.stringify(args) !== JSON.stringify(next)) {
+        args = next;
+        render();
+      }
+    });
+    send("streamlit:componentReady", {apiVersion: 1});
+  </script>
+</body>
+</html>

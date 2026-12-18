@@ -1,5 +1,6 @@
 from collections import Counter
 from datetime import datetime, timedelta
+from functools import partial
 import html
 from pathlib import Path
 import shutil
@@ -11,6 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from ui.coverage import render_observation_coverage
+from ui.observation_table import declare_observation_table
 from core.downloads import (
     MAX_PARALLEL_DOWNLOADS,
     PENDING_DOWNLOAD_FILE,
@@ -50,47 +52,31 @@ def cached_preview_image(preview_url):
     return resize_preview_image(fetch_preview_image(preview_url))
 
 
+observation_table = declare_observation_table()
+
+
 def save_observation_selections(generation):
     if generation != st.session_state.get("observation_editor_generation", 0):
         return
-    editor_key = f"observation_editor_{generation}"
-    editor_state = st.session_state.get(editor_key)
-    if editor_state is None:
+    table_state = st.session_state.get(f"observation_table_{generation}")
+    observations = st.session_state["observations"]
+    if (
+        not isinstance(table_state, dict)
+        or not isinstance(table_state.get("selected_ids"), list)
+        or not isinstance(table_state.get("preview_index"), int)
+        or not 0 <= table_state["preview_index"] < len(observations)
+    ):
         st.session_state["observation_editor_error"] = (
             "La sélection n'a pas pu être enregistrée. Veuillez réessayer."
         )
         return
-    edited_rows = editor_state.get("edited_rows", {})
-    selected_ids = set(st.session_state.get("selected_observation_ids", []))
-    preview_index = st.session_state.get("preview_observation_index", 0)
-    observations = st.session_state["observations"]
-
-    for row_index, changes in edited_rows.items():
-        index = int(row_index)
-        observation_id = str(get_obsid(observations[index]))
-        download_value = changes.get(
-            "Télécharger",
-            changes.get("0", changes.get(0)),
-        )
-        preview_value = changes.get(
-            "Prévisualiser",
-            changes.get("1", changes.get(1)),
-        )
-        if download_value is not None:
-            if download_value:
-                selected_ids.add(observation_id)
-            else:
-                selected_ids.discard(observation_id)
-        if preview_value:
-            preview_index = index
-
+    selected_ids = table_state["selected_ids"]
     st.session_state["selected_observation_ids"] = [
         str(get_obsid(obs))
         for obs in observations
         if str(get_obsid(obs)) in selected_ids
     ]
-    st.session_state["preview_observation_index"] = preview_index
-    st.session_state["observation_editor_generation"] = generation + 1
+    st.session_state["preview_observation_index"] = table_state["preview_index"]
 
 
 def run_mast_search(job):
@@ -420,16 +406,13 @@ def render():
         if not 0 <= preview_index < len(observations):
             preview_index = 0
             st.session_state["preview_observation_index"] = preview_index
-        for index, obs in enumerate(observations):
+        for obs in observations:
             mjd = obs.get("t_min")
             try:
                 date = (datetime(1858, 11, 17) + timedelta(days=float(mjd))).date().isoformat()
             except (TypeError, ValueError, OverflowError):
                 date = ""
             rows.append({
-                "Télécharger": str(get_obsid(obs))
-                in st.session_state.get("selected_observation_ids", []),
-                "Prévisualiser": index == preview_index,
                 "obsid": str(get_obsid(obs)),
                 "Cible": obs.get("target_name", ""),
                 "Filtres": obs.get("filters", ""),
@@ -443,36 +426,17 @@ def render():
         id_to_obs = {str(get_obsid(obs)): obs for obs in observations}
         st.caption(
             "Cochez une ou plusieurs observations pour charger leurs produits FITS. "
-            "La colonne « Prévisualiser » n’autorise qu’une seule observation."
+            "Cliquez sur une ligne pour afficher son aperçu."
         )
         observation_col, preview_col = st.columns([3, 2], gap="large")
         editor_generation = st.session_state.get("observation_editor_generation", 0)
         with observation_col:
-            st.data_editor(
-                pd.DataFrame(rows),
-                key=f"observation_editor_{editor_generation}",
-                width="stretch",
-                hide_index=True,
-                num_rows="fixed",
-                disabled=[
-                    "obsid", "Cible", "Mission", "Instrument", "Date",
-                    "Score caméra", "Filtres", "Type", "Couverture",
-                ],
-                column_config={
-                    "Télécharger": st.column_config.CheckboxColumn(
-                        "Télécharger",
-                        help=(
-                            "Inclure les produits de cette observation parmi "
-                            "ceux à sélectionner pour le téléchargement."
-                        ),
-                    ),
-                    "Prévisualiser": st.column_config.CheckboxColumn(
-                        "Prévisualiser",
-                        help="Une seule observation peut être prévisualisée à la fois.",
-                    ),
-                },
-                on_change=save_observation_selections,
-                args=(editor_generation,),
+            observation_table(
+                rows=rows,
+                selected_ids=st.session_state.get("selected_observation_ids", []),
+                preview_index=preview_index,
+                key=f"observation_table_{editor_generation}",
+                on_change=partial(save_observation_selections, editor_generation),
             )
         selected_ids = st.session_state.get("selected_observation_ids", [])
         preview_index = st.session_state.get("preview_observation_index", 0)

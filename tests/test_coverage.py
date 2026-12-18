@@ -28,33 +28,38 @@ def observation_callback_test_app():
 
     state = {
         "observations": [{"obsid": "1"}, {"obsid": "2"}],
-        "observation_editor_0": {
-            "edited_rows": {0: {"Télécharger": True}},
-        },
+        "observation_table_0": {"selected_ids": ["1"], "preview_index": 0},
     }
     with patch.object(st, "session_state", state):
         save_observation_selections(0)
-        state["observation_editor_1"] = {
-            "edited_rows": {1: {"Télécharger": True, "Prévisualiser": True}},
-        }
-        save_observation_selections(1)
-        state["observation_editor_2"] = {
-            "edited_rows": {0: {"Télécharger": False}},
-        }
-        save_observation_selections(2)
+        state["observation_table_0"] = {"selected_ids": ["1", "2"], "preview_index": 1}
         save_observation_selections(0)
-        save_observation_selections(3)
+        state["observation_table_0"] = {"selected_ids": ["2"], "preview_index": 1}
+        save_observation_selections(0)
+        save_observation_selections(1)
+        state["observation_table_0"] = {"selected_ids": ["1"], "preview_index": 5}
+        save_observation_selections(0)
     st.session_state["callback_test_result"] = state
 
 
 class CoverageTests(unittest.TestCase):
+    def test_search_page_loads_through_app_navigation(self):
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_path))
+        app.session_state["observations"] = [
+            observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
+        ]
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Aperçu MAST" in heading.value for heading in app.subheader))
+        self.assertEqual(len(app.get("component_instance")), 1)
+
     def test_observation_callback_handles_repeated_and_missing_widget_state(self):
         app = AppTest.from_function(observation_callback_test_app).run()
         self.assertFalse(app.exception)
         state = app.session_state["callback_test_result"]
         self.assertEqual(state["selected_observation_ids"], ["2"])
         self.assertEqual(state["preview_observation_index"], 1)
-        self.assertEqual(state["observation_editor_generation"], 3)
         self.assertIn("réessayer", state["observation_editor_error"])
 
     def test_grouped_tiles_cover_reference_and_common_area(self):
