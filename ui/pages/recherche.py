@@ -49,7 +49,7 @@ from telescope.JWST.download_JWST import exposure_identifiers
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_preview_image(preview_url):
-    return resize_preview_image(fetch_preview_image(preview_url))
+    return resize_preview_image(fetch_preview_image(preview_url), max_dimension=2048)
 
 
 observation_table = declare_observation_table()
@@ -414,10 +414,9 @@ def render():
                 date = ""
             rows.append({
                 "obsid": str(get_obsid(obs)),
-                "Cible": obs.get("target_name", ""),
+                "Télescope": obs.get("obs_collection", ""),
                 "Filtres": obs.get("filters", ""),
                 "Instrument": obs.get("instrument_name", ""),
-                "Mission": obs.get("obs_collection", ""),
                 "Score caméra": observation_instrument_score(obs),
                 "Date": date,                
                 "Type": obs.get("dataproduct_type", ""),

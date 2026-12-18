@@ -13,6 +13,11 @@ et ouvrir l'interface graphique de Siril.
 - Filtrage des observations par mission : JWST, Roman, HST, Euclid, Spitzer,
   GALEX, TESS, Kepler, Chandra, XMM ou FUSE, ainsi qu’une option « Toutes ».
 - Galerie de previews MAST légères, distinctes des fichiers scientifiques.
+  Les grandes bordures blanches des aperçus sont détectées approximativement,
+  rendues transparentes et recadrées, sans modifier les fichiers FITS.
+  Les très grands aperçus JPEG sont réduits avant affichage ; les images
+  progressives trop volumineuses et les images dépassant les limites de
+  sécurité restent refusées.
 - Sélection et téléchargement des produits `SCIENCE` FITS des observations
   `IMAGE` de niveau de calibration 2 ou 3. Les fichiers sont classés par score
   de préférence ; les produits JWST adaptés sont présélectionnés.

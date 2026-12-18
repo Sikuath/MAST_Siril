@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 
@@ -48,11 +49,16 @@ class CoverageTests(unittest.TestCase):
         app = AppTest.from_file(str(app_path))
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
+            {**observation("2", "F200W", ""), "obs_collection": "HST"},
         ]
         app.run()
         self.assertFalse(app.exception)
         self.assertTrue(any("Aperçu MAST" in heading.value for heading in app.subheader))
-        self.assertEqual(len(app.get("component_instance")), 1)
+        components = app.get("component_instance")
+        self.assertEqual(len(components), 1)
+        rows = json.loads(components[0].proto.json_args)["rows"]
+        self.assertEqual([row["Télescope"] for row in rows], ["JWST", "HST"])
+        self.assertTrue(all("Cible" not in row and "Mission" not in row for row in rows))
 
     def test_observation_callback_handles_repeated_and_missing_widget_state(self):
         app = AppTest.from_function(observation_callback_test_app).run()

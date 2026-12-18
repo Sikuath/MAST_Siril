@@ -374,20 +374,89 @@ def fetch_preview_image(preview_url):
     return image_data
 
 
+def crop_preview_background(image):
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import binary_propagation
+
+    rgba = image.convert("RGBA")
+    pixels = np.asarray(rgba)
+    white = np.all(pixels[:, :, :3] >= 250, axis=2) & (pixels[:, :, 3] > 0)
+    border = np.zeros(white.shape, dtype=bool)
+    border[0, :] = border[-1, :] = True
+    border[:, 0] = border[:, -1] = True
+    if np.count_nonzero(white) <= white.size // 2 or (
+        np.count_nonzero(white & border) <= np.count_nonzero(border) // 2
+    ):
+        return image
+
+    background = binary_propagation(white & border, mask=white)
+    alpha = pixels[:, :, 3].copy()
+    alpha[background] = 0
+    alpha_image = Image.fromarray(alpha)
+    bounds = alpha_image.getbbox()
+    if not bounds:
+        return image
+    rgba.putalpha(alpha_image)
+    return rgba.crop(bounds)
+
+
 def resize_preview_image(image_data, max_dimension=2048):
     from io import BytesIO
 
-    from PIL import Image
+    from PIL import Image, JpegImagePlugin
 
     try:
-        with Image.open(BytesIO(image_data)) as image:
+        oversized_jpeg = False
+        try:
+            image = Image.open(BytesIO(image_data))
+        except Image.DecompressionBombError:
+            if not image_data.startswith(b"\xff\xd8\xff"):
+                raise
+            # Inspect the JPEG header directly, then bound and downsample before decoding.
+            image = JpegImagePlugin.JpegImageFile(BytesIO(image_data))
+            oversized_jpeg = True
+        with image:
+            if oversized_jpeg:
+                width, height = image.size
+                if width * height > 400_000_000:
+                    raise ValueError("L’aperçu JPEG dépasse 400 millions de pixels.")
+                # Progressive JPEG decoding may buffer the full-resolution image.
+                if image.info.get("progressive") or image.info.get("progression"):
+                    raise ValueError("L’aperçu JPEG progressif est trop volumineux.")
+                if max_dimension <= 0:
+                    raise ValueError("La taille maximale de l’aperçu doit être positive.")
+                scale = min(1, max_dimension / max(width, height))
+                image.draft(None, (
+                    max(1, int(width * scale)),
+                    max(1, int(height * scale)),
+                ))
+                if image.width * image.height > 16_000_000:
+                    raise ValueError("L’aperçu JPEG réduit reste trop volumineux.")
+            elif image.format == "JPEG" and image.width * image.height > 16_000_000:
+                # Bound the decoded image before looking for the background.
+                for divisor in (2, 4, 8):
+                    if ((image.width + divisor - 1) // divisor) * (
+                        (image.height + divisor - 1) // divisor
+                    ) <= 16_000_000:
+                        image.draft(None, (
+                            max(1, image.width // divisor),
+                            max(1, image.height // divisor),
+                        ))
+                        break
             image_format = image.format
-            image.thumbnail(
+            if image_format != "JPEG":
+                image.thumbnail(
+                    (max_dimension, max_dimension),
+                    Image.Resampling.LANCZOS,
+                )
+            preview = crop_preview_background(image)
+            preview.thumbnail(
                 (max_dimension, max_dimension),
                 Image.Resampling.LANCZOS,
             )
             resized = BytesIO()
-            image.save(resized, format=image_format)
+            preview.save(resized, format="PNG" if preview.mode == "RGBA" else image_format)
     except (Image.DecompressionBombError, OSError, ValueError) as exc:
         raise RuntimeError(f"Impossible de réduire l’aperçu MAST : {exc}") from exc
     return resized.getvalue()
