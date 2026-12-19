@@ -1,17 +1,13 @@
 from telescope.HST import download_HST
 from telescope.JWST import download_JWST
+from telescope.ROMAN import download_ROMAN
 
 
 HST_INSTRUMENTS = download_HST.INSTRUMENTS
 
 TELESCOPE_INSTRUMENTS = {
     "JWST": download_JWST.INSTRUMENTS,
-    "Roman": {
-        "WFI": {
-            "priority": 1,
-            "detectors": {f"SCA{number:02d}": 100 for number in range(1, 19)},
-        },
-    },
+    "Roman": download_ROMAN.INSTRUMENTS,
     "HST": HST_INSTRUMENTS,
     "Euclid": {
         "VIS": {"priority": 1, "detectors": {"VIS": 100}},
@@ -60,11 +56,7 @@ TELESCOPE_INSTRUMENTS = {
 # Each entry is (filename substring, preference score); larger scores rank first.
 FILE_TYPE_SCORES = {
     "JWST": download_JWST.FILE_TYPE_SCORES,
-    "Roman": (
-        ("mosaic", 100),
-        ("coadd", 95),
-        ("calibrated", 80),
-    ),
+    "Roman": download_ROMAN.FILE_TYPE_SCORES,
     "HST": download_HST.FILE_TYPE_SCORES,
     "Euclid": (
         ("le3", 100),
@@ -301,10 +293,8 @@ def is_imaging_product(product):
         return download_JWST.is_imaging_product(filename, dataproduct_type)
 
     elif mission == "Roman":
-
-        return (
-            dataproduct_type == "IMAGE"
-            and filename.endswith(".fits")
+        return download_ROMAN.is_imaging_product(
+            filename, dataproduct_type, product.get("filters")
         )
 
     elif mission == "Euclid":
@@ -402,11 +392,7 @@ def product_quality_score(product):
 
     # Roman
     elif mission == "Roman":
-        if "mosaic" in filename:
-            return 100
-        if "coadd" in filename:
-            return 95
-        return 70
+        return download_ROMAN.product_quality_score(filename)
 
     # Euclid
     elif mission == "Euclid":

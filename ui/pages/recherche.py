@@ -33,6 +33,7 @@ from core.mast import (
     observation_instrument_score,
     observation_preview_url,
     prepare_science_image_product,
+    roman_primary_product,
     product_quality_score,
     product_size,
     product_preference_score,
@@ -312,7 +313,7 @@ def render():
     st.title("🔭 MAST Siril Explorer")
     st.caption("Exploration MAST et traitement Siril")
     st.markdown(
-        "Recherchez des observations spatiales, choisissez les produits FITS, "
+        "Recherchez des observations spatiales, choisissez les produits scientifiques, "
         "téléchargez-les pour en faire des mosaïques et lancer Siril pour les traiter."
     )
     try:
@@ -426,7 +427,7 @@ def render():
             })
         id_to_obs = {str(get_obsid(obs)): obs for obs in observations}
         st.caption(
-            "Cochez une ou plusieurs observations pour charger leurs produits FITS. "
+            "Cochez une ou plusieurs observations pour charger leurs produits FITS ou ASDF. "
             "Cliquez sur une ligne pour afficher son aperçu."
         )
         observation_col, preview_col = st.columns([3, 2], gap="large")
@@ -478,7 +479,7 @@ def render():
                 "Les observations ou la zone de référence ont changé. "
                 "Rechargez leurs produits avant le téléchargement."
             )
-        if st.button("📦 Charger les produits FITS des observations cochées"):
+        if st.button("📦 Charger les produits FITS / ASDF des observations cochées"):
             if not selected_ids:
                 st.warning("Cochez au moins une observation.")
             else:
@@ -488,7 +489,10 @@ def render():
                     with st.spinner("Récupération des produits MAST…"):
                         for obsid in selected_ids:
                             obs = id_to_obs[obsid]
-                            products_for_observation = get_products(obsid)
+                            roman_primary = roman_primary_product(obs)
+                            products_for_observation = (
+                                [roman_primary] if roman_primary else get_products(obsid)
+                            )
                             observation_previews = [
                                 product for product in products_for_observation
                                 if is_preview_product(product)
@@ -542,6 +546,11 @@ def render():
                     st.session_state["products_revision"] = (
                         st.session_state.get("products_revision", 0) + 1
                     )
+                    if not loaded:
+                        st.warning(
+                            "Aucune image scientifique compatible trouvée parmi les "
+                            "produits des observations sélectionnées."
+                        )
                 except RuntimeError as exc:
                     st.error(f"Erreur de récupération des produits : {exc}")
 
@@ -550,7 +559,7 @@ def render():
         st.subheader("Galerie des previews")
         st.caption(
             "Les previews sont des aperçus légers associés aux observations ; "
-            "ils sont séparés des fichiers FITS scientifiques."
+            "ils sont séparés des fichiers scientifiques."
         )
         preview_columns = st.columns(3)
         for index, preview in enumerate(previews):
@@ -574,17 +583,28 @@ def render():
     products = st.session_state.get("products", [])
     selected_indices = []
     if products:
-        st.subheader("Images scientifiques FITS disponibles")
+        st.subheader("Images scientifiques FITS / ASDF disponibles")
         st.caption(
-            "Seuls les produits SCIENCE FITS adaptés à l’imagerie astronomique "
+            "Seuls les produits SCIENCE FITS ou Roman ASDF adaptés à l’imagerie "
+            "astronomique "
             "sont affichés. Le score qualité les classe pour la photo et les "
             "mosaïques ; la préférence fichier indique les types privilégiés "
             "par mission. Les expositions individuelles JWST _i2d.fits publiques "
             "associées par MAST aux observations cochées et recoupant la référence "
             "sont présélectionnées, pas les images combinées. "
             "Vérifiez et ajustez la sélection avant téléchargement ; les empreintes "
-            "MAST ne garantissent pas la couverture réelle des FITS."
+            "MAST ne garantissent pas la couverture réelle des fichiers."
         )
+        if any(str(product.get("productFilename") or "").lower().endswith(".asdf")
+               for product in products):
+            st.warning(
+                "Les images Roman ASDF sont conservées et converties automatiquement "
+                "en FITS après téléchargement. Le FITS contient l'image scientifique "
+                "et un WCS approché, mais pas les données de qualité ni d'incertitude. "
+                "L’assemblage de mosaïques Roman n’est pas encore pris en charge. "
+                "Seule l’image principale indiquée par l’observation est proposée "
+                "lorsque son lien direct est disponible."
+            )
         product_rows = [{
             "Télécharger": bool(product.get("_auto_selected")),
             "Produit": product.get("productSubGroupDescription", ""),

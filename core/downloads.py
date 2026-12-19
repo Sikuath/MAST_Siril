@@ -6,13 +6,16 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from core.dictionary import telescope_key
 from core.mast import (
     DownloadCancellation, DownloadCancelled, download_product, product_filename, safe_name,
 )
+from telescope.ROMAN.download_ROMAN import is_asdf_product
 
 PENDING_DOWNLOAD_FILE = Path.home() / ".mast_siril" / "pending_download.json"
 MAX_PARALLEL_DOWNLOADS = 100
 _active_jobs = set()
+_roman_conversion_lock = threading.Semaphore(1)
 
 
 def load_pending_download(state_file=None):
@@ -199,13 +202,43 @@ class DownloadJob:
                 self._active_files[index] = filename
             try:
                 destination.mkdir(parents=True, exist_ok=True)
-                result, _ = download_product(
+                roman_asdf = (
+                    telescope_key(product.get("_mission") or product.get("obs_collection"))
+                    == "Roman"
+                    and is_asdf_product(filename)
+                )
+                result, path = download_product(
                     product,
                     destination,
-                    progress_callback=lambda fraction: self._update_progress(index, fraction),
+                    progress_callback=lambda fraction: self._update_progress(
+                        index, fraction * 0.9 if roman_asdf else fraction
+                    ),
                     cancellation=self.cancellation,
                     bytes_callback=self._record_bytes,
                 )
+                if roman_asdf:
+                    with self._lock:
+                        self._active_files[index] = f"Conversion FITS : {filename}"
+                        self._state["filename"] = f"Conversion FITS : {filename}"
+                    while not _roman_conversion_lock.acquire(timeout=0.2):
+                        self.cancellation.check()
+                    try:
+                        self.cancellation.check()
+                        try:
+                            from telescope.ROMAN.convert_ROMAN import convert_roman_asdf
+                        except ModuleNotFoundError as exc:
+                            raise RuntimeError(
+                                "Dépendance de conversion Roman absente ; "
+                                "installez requirements.txt. L'ASDF est conservé."
+                            ) from exc
+                        try:
+                            convert_roman_asdf(path, cancellation=self.cancellation)
+                        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                            raise RuntimeError(
+                                f"Conversion FITS impossible ; ASDF conservé : {exc}"
+                            ) from exc
+                    finally:
+                        _roman_conversion_lock.release()
                 with self._lock:
                     key = "skipped" if result == "Déjà présent" else "downloaded"
                     self._state[key] += 1

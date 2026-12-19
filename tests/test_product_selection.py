@@ -143,6 +143,27 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertIn("Non renseignés : 1", summary)
         self.assertNotIn("F335M", summary)
 
+    def test_page_loads_roman_asdf_and_explains_processing_limit(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        roman = observation("1", "F158", "POLYGON 0 0 2 0 2 1 0 1")
+        filename = "r01089_p_v03038001001001_014m38x54y49_f158_coadd.asdf"
+        roman.update(
+            obs_collection="ROMAN", instrument_name="WFI", target_name="NGC 300",
+            intentType="science",
+            dataURL=f"mast:ROMAN/product/{filename}",
+        )
+        app.session_state["observations"] = [roman]
+        app.session_state["selected_observation_ids"] = ["1"]
+        app.run()
+        with patch("core.mast.get_products") as get_products:
+            next(button for button in app.button if "Charger les produits FITS" in button.label).click().run()
+        get_products.assert_not_called()
+        self.assertFalse(app.exception)
+        table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
+        self.assertEqual(table["Nom"].tolist(), [filename])
+        self.assertTrue(any("ASDF" in warning.value for warning in app.warning))
+
     def test_page_preselects_without_downloading_and_invalidates_on_reference_change(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
         app = AppTest.from_file(str(page))

@@ -18,6 +18,7 @@ from core.dictionary import (
     product_type_score,
     telescope_key,
 )
+from telescope.ROMAN import download_ROMAN
 
 # Produits FITS pertinents pour la recherche d'images et mosaïques
 IMAGE_PRODUCTS = {
@@ -257,9 +258,13 @@ def is_fits_product(product):
 
 
 def is_science_image_product(product):
+    roman_asdf = (
+        telescope_key(product.get("obs_collection")) == "Roman"
+        and download_ROMAN.is_asdf_product(product.get("productFilename"))
+    )
     return (
         str(product.get("productType", "")).strip().upper() == "SCIENCE"
-        and is_fits_product(product)
+        and (is_fits_product(product) or roman_asdf)
     )
 
 
@@ -270,6 +275,7 @@ def prepare_science_image_product(product, observation):
         "dataproduct_type",
         "calib_level",
         "instrument_name",
+        "filters",
     ):
         if enriched_product.get(field) in (None, ""):
             enriched_product[field] = observation.get(field)
@@ -280,6 +286,18 @@ def prepare_science_image_product(product, observation):
     ):
         return None
     return enriched_product
+
+
+def roman_primary_product(observation):
+    if (
+        telescope_key(observation.get("obs_collection")) != "Roman"
+        or not is_science_image_observation(observation)
+    ):
+        return None
+    product = download_ROMAN.primary_product(observation)
+    if product is None:
+        return None
+    return prepare_science_image_product(product, observation)
 
 
 def preview_product_priority(product):
@@ -534,6 +552,61 @@ def validate_fits(path, expected_size=None, cancellation=None):
         raise RuntimeError(f"Fichier FITS/GZIP invalide ou incomplet : {exc}") from exc
 
 
+def validate_product(path, filename, expected_size=None, cancellation=None):
+    if not filename.lower().endswith(".asdf"):
+        validate_fits(path, expected_size, cancellation)
+        return
+    if cancellation:
+        cancellation.check()
+    if not path.exists() or path.stat().st_size == 0:
+        raise RuntimeError("Le fichier téléchargé est vide.")
+    if expected_size and path.stat().st_size != expected_size:
+        raise RuntimeError(
+            f"Taille incomplète : {path.stat().st_size} octets reçus, "
+            f"{expected_size} attendus."
+        )
+    try:
+        with path.open("rb") as source:
+            header = source.readline(100)
+    except OSError as exc:
+        raise RuntimeError(f"Impossible de lire le fichier ASDF : {exc}") from exc
+    if not re.fullmatch(rb"#ASDF \d+\.\d+\.\d+\r?\n", header):
+        raise RuntimeError("Le contenu reçu ne possède pas une signature ASDF valide.")
+    if cancellation:
+        cancellation.check()
+
+
+def remote_product_size(data_uri, cancellation=None):
+    request = urllib.request.Request(
+        f"{MAST_DOWNLOAD}?uri={urllib.parse.quote(data_uri, safe='')}",
+        headers={"User-Agent": f"MAST-Siril-Explorer/{APP_VERSION}", "Range": "bytes=0-0"},
+    )
+    if cancellation:
+        cancellation.check()
+    with urllib.request.urlopen(request, timeout=300) as response:
+        if cancellation:
+            cancellation.attach_response(response)
+        try:
+            if cancellation:
+                cancellation.check()
+            if getattr(response, "status", 200) == 206:
+                match = re.fullmatch(
+                    r"bytes 0-0/(\d+)", response.headers.get("Content-Range", "")
+                )
+                size = int(match.group(1)) if match else 0
+            else:
+                try:
+                    size = int(response.headers.get("Content-Length", 0) or 0)
+                except ValueError as exc:
+                    raise RuntimeError("Taille du fichier ASDF invalide sur MAST.") from exc
+            if size <= 0:
+                raise RuntimeError("Taille du fichier ASDF indisponible sur MAST.")
+            return size
+        finally:
+            if cancellation:
+                cancellation.detach_response(response)
+
+
 def product_size(product):
     try:
         return int(product.get("size") or 0)
@@ -561,10 +634,12 @@ def download_product(
     final_path = destination / filename
     temp_path = destination / (filename + ".part")
     expected_size = product_size(product)
+    if filename.lower().endswith(".asdf") and not expected_size:
+        expected_size = remote_product_size(data_uri, cancellation)
 
     if final_path.exists():
         try:
-            validate_fits(final_path, expected_size or None, cancellation)
+            validate_product(final_path, filename, expected_size or None, cancellation)
             return "Déjà présent", final_path
         except RuntimeError as exc:
             raise RuntimeError(
@@ -611,6 +686,8 @@ def _fetch_product(
                 if resumed:
                     response_size += offset
                 total_size = response_size or expected_size
+                if final_path.name.lower().endswith(".asdf") and not total_size:
+                    raise RuntimeError("Taille du fichier ASDF indisponible sur MAST.")
                 received = offset if resumed else 0
                 with open(temp_path, "ab" if resumed else "wb") as output:
                     while True:
@@ -634,7 +711,9 @@ def _fetch_product(
                         f"Téléchargement interrompu : {received} octets reçus, "
                         f"{response_size} attendus."
                     )
-                validate_fits(temp_path, expected_size or None, cancellation)
+                validate_product(
+                    temp_path, final_path.name, expected_size or None, cancellation
+                )
                 if cancellation:
                     cancellation.check()
                 temp_path.replace(final_path)

@@ -1,7 +1,7 @@
 # MAST Siril Explorer
 
 Application web Streamlit pour rechercher des observations astronomiques dans
-MAST (Mikulski Archive for Space Telescopes), télécharger leurs produits FITS
+MAST (Mikulski Archive for Space Telescopes), télécharger leurs produits scientifiques
 et ouvrir l'interface graphique de Siril.
 
 ## Fonctionnalités
@@ -18,16 +18,18 @@ et ouvrir l'interface graphique de Siril.
   Les très grands aperçus JPEG sont réduits avant affichage ; les images
   progressives trop volumineuses et les images dépassant les limites de
   sécurité restent refusées.
-- Sélection et téléchargement des produits `SCIENCE` FITS des observations
-  `IMAGE` de niveau de calibration 2 ou 3. Les fichiers sont classés par score
+- Sélection et téléchargement des produits `SCIENCE` FITS et des images Roman
+  ASDF calibrées des observations `IMAGE` de niveau de calibration 2 ou 3.
+  Les fichiers sont classés par score
   de préférence ; les produits JWST adaptés sont présélectionnés.
 - Règles de sélection propres à chaque mission dans
-  [`telescope/JWST/download_JWST.py`](./telescope/JWST/download_JWST.py) et
-  [`telescope/HST/download_HST.py`](./telescope/HST/download_HST.py).
+  [`telescope/JWST/download_JWST.py`](./telescope/JWST/download_JWST.py),
+  [`telescope/HST/download_HST.py`](./telescope/HST/download_HST.py) et
+  [`telescope/ROMAN/download_ROMAN.py`](./telescope/ROMAN/download_ROMAN.py).
   Les règles des autres missions restent dans
   [`core/dictionary.py`](./core/dictionary.py).
-- Vérification des fichiers FITS téléchargés et organisation par cible, mission
-  et identifiant d’observation.
+- Vérification de la taille annoncée et de la signature des fichiers téléchargés,
+  puis organisation par cible, mission et identifiant d’observation.
 - Ouverture de l'interface graphique de Siril.
 - Recomposition de trois bandes infrarouges avec palettes prédéfinies ou
   personnelles et export séparé des couches R, V, B et éventuellement L.
@@ -128,9 +130,16 @@ Dans **Recherche MAST** :
    niveau 3 ne le sont pas. Les empreintes MAST sont celles des observations,
    pas celles de chaque fichier : elles ne garantissent pas la couverture réelle
    des FITS téléchargés.
-4. Consultez la galerie de previews, vérifiez les images scientifiques FITS
+4. Consultez la galerie de previews, vérifiez les images scientifiques
    sélectionnées, leur nombre par filtre et leur taille, ajustez-les si besoin,
-   puis téléchargez-les.
+   puis téléchargez-les. Les images Roman `_cal.asdf` et `_coadd.asdf` sont
+   conservées et converties automatiquement en FITS dans le même dossier.
+   Leur WCS FITS est une approximation vérifiée sur une grille ; les tableaux
+   de qualité et d'incertitude restent uniquement dans l'ASDF. L'assemblage
+   de mosaïques Roman n'est pas encore pris en charge. Lorsque le lien direct
+   est disponible, seule l'image principale de chaque observation est proposée ;
+   sa taille peut être inconnue avant téléchargement. La signature ASDF et la
+   taille annoncée sont vérifiées ; le contenu scientifique n'est pas validé.
    Le score supérieur indique une préférence
    configurée pour la mission ; c’est une heuristique de classement, pas une
    mesure de qualité scientifique. Les previews ne sont pas les fichiers
@@ -155,9 +164,10 @@ téléchargé à nouveau.
 
 La recherche et le téléchargement MAST utilisent le code commun à toutes les
 missions. Les critères de choix des produits et les scores des instruments et
-des fichiers propres à JWST et HST sont regroupés respectivement dans
-`telescope/JWST/download_JWST.py` et `telescope/HST/download_HST.py` ; les
-critères généraux restent communs. Ces modules ne téléchargent pas eux-mêmes
+des fichiers propres à JWST, HST et Roman sont regroupés respectivement dans
+`telescope/JWST/download_JWST.py`, `telescope/HST/download_HST.py` et
+`telescope/ROMAN/download_ROMAN.py` ; les critères généraux restent communs.
+Ces modules ne téléchargent pas eux-mêmes
 les fichiers. Les paramètres de recherche sont pour l'instant identiques pour
 les différentes missions.
 
