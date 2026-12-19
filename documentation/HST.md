@@ -14,7 +14,21 @@ coordonnées, sélectionnez les observations voulues et chargez leurs produits.
 Les produits FITS calibrés et combinés sont classés avant les expositions
 individuelles ; vérifiez la sélection avant le téléchargement.
 
-## Comprendre un nom de fichier HST
+## Rechercher les bons fichiers
+
+1. Dans **Recherche MAST**, choisissez **HST**, saisissez une cible ou des
+   coordonnées, puis lancez la recherche.
+2. Cochez les observations voulues et choisissez une **zone de référence** dans
+   **Couverture des filtres**. Les empreintes affichées sont des estimations
+   MAST au niveau des observations, pas des fichiers FITS.
+
+Privilégier les instruments : WFC3/UVIS (imagerie en haute résolution) et ACS/WFC (grandes mosaïques).
+Sélectionner des fichiers avec 3 filtres différents.
+
+## Images scientifiques FITS disponibles
+
+3. Chargez les produits en privilégiant les produits DRZ de type `_drz.fits`.
+4. Téléchargez les fichiers sélectionnés.
 
 Exemple : **`ibdz14040_drz.fits`**.
 
@@ -63,10 +77,5 @@ Les produits `_drc` et `_drz` sont déjà corrigés et peuvent être combinés ;
 ne sont jamais mélangées dans une même mosaïque. Vérifiez les unités et les
 filtres avant d’interpréter les résultats.
 
-Dans **Recomposition et palettes**, le préréglage **Hubble (SHO)** reprend les
-coefficients d’Astro Studio : rouge = 0,8 × bande longue + 0,2 × moyenne,
-vert = 0,7 × moyenne + 0,3 × courte et bleu = bande courte. C’est un mélange
-inspiré de SHO ; les filtres HST choisis ne correspondent pas forcément aux
-raies SII, Hα et OIII.
 À l’export, les couches sont nommées automatiquement avec le télescope et l’objet
 de la mosaïque de référence (par exemple `HST_HH901_R.fit` et `HST_HH901_L.fit`).

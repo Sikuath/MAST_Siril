@@ -6,13 +6,21 @@
 
 https://archive.stsci.edu/missions-and-data/jwst
 
-## Rechercher et télécharger
+## Rechercher les bons fichiers
+
+
 
 1. Dans **Recherche MAST**, choisissez **JWST**, saisissez une cible ou des
    coordonnées, puis lancez la recherche.
 2. Cochez les observations voulues et choisissez une **zone de référence** dans
    **Couverture des filtres**. Les empreintes affichées sont des estimations
    MAST au niveau des observations, pas des fichiers FITS.
+
+Privilégier l'instrument NIRCAM/IMAGE
+Sélectionner des fichiers avec 3 filtres différents.
+
+## Images scientifiques FITS disponibles
+
 3. Chargez les produits. L’application présélectionne les expositions
    individuelles publiques `_i2d.fits` de niveau 2 associées par MAST aux
    observations cochées et recoupant la référence. Vérifiez et ajustez la
