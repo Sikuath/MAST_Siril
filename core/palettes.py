@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,8 @@ PRESETS = {
     "Transitions douces": (0.6, 0.4, 0.4, 0.6, 1.0),
     "Or et bleu": (1.0, 0.0, 0.5, 0.5, 1.0),
     "Cyan et orange": (0.9, 0.1, 0.3, 0.7, 1.0),
+    "Hubble (SHO)": (0.8, 0.2, 0.7, 0.3, 1.0),
+    "Foraxx Pro": (0.6, 0.4, 0.4, 0.6, 1.0),
 }
 
 
@@ -138,16 +141,45 @@ def delete_palette(name):
         siril._write_config(config)
 
 
+def _object_name_from_header(reference_header):
+    unavailable = {"", "UNKNOWN", "NONE", "N/A"}
+    for keyword in ("OBJECT", "TARGNAME"):
+        object_name = str(reference_header.get(keyword) or "").strip()
+        if object_name and object_name.upper() not in unavailable:
+            return object_name
+    raise ValueError(
+        "Nom d’objet absent des en-têtes FITS ; impossible de nommer les fichiers."
+    )
+
+
+def _filename_component(value, label):
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip()).strip("_")
+    if not cleaned:
+        raise ValueError(f"Le nom {label} ne permet pas de créer un nom de fichier.")
+    return cleaned
+
+
 def save_palette_rgb(
-    prefix, rgb, reference_header, paths, coefficients, palette_name,
+    output_folder, rgb, reference_header, paths, coefficients, palette_name,
     luminance=None,
 ):
     coefficients = validate_coefficients(coefficients)
     if len(paths) != len(CHANNELS):
         raise ValueError("Trois sources sont nécessaires pour l'export.")
+    object_name = _object_name_from_header(reference_header)
+    telescope = str(reference_header.get("TELESCOP") or "").strip()
+    if telescope.upper() in {"", "UNKNOWN", "NONE", "N/A"}:
+        raise ValueError("Nom du télescope absent de l’en-tête FITS de référence.")
+    output_folder = Path(output_folder).expanduser()
+    if not output_folder.is_dir():
+        raise ValueError(f"Le dossier de sortie n’existe pas : {output_folder}")
+    prefix = output_folder / (
+        f"{_filename_component(telescope, 'du télescope')}_"
+        f"{_filename_component(object_name, 'de l’objet')}"
+    )
     header = WCS(reference_header).celestial.to_header()
-    if reference_header.get("OBJECT"):
-        header["OBJECT"] = reference_header["OBJECT"]
+    header["OBJECT"] = object_name
+    header["TELESCOP"] = telescope
     safe_name = palette_name.encode("ascii", "backslashreplace").decode("ascii")
     header.add_history(f"Infrared false-color palette: {safe_name}")
     header.add_history("Negative output values clipped to zero; not photometric.")
@@ -156,13 +188,14 @@ def save_palette_rgb(
         header.add_history(f"{channel}: {source_name}")
     header.add_history("Coefficients R-long R-mid G-mid G-short B-short: "
                        + " ".join(f"{value:g}" for value in coefficients))
-    return save_rgb_channels(prefix, rgb, header, luminance=luminance)
+    return save_rgb_channels(prefix, rgb, header, luminance=luminance, extension=".fit")
 
 
 def luminance_from_band(layer, reference_header, source, unit):
     header = WCS(reference_header).celestial.to_header()
-    if reference_header.get("OBJECT"):
-        header["OBJECT"] = reference_header["OBJECT"]
+    for keyword in ("OBJECT", "TARGNAME", "TELESCOP"):
+        if reference_header.get(keyword):
+            header[keyword] = reference_header[keyword]
     if unit:
         header["BUNIT"] = unit
     source_name = Path(source).name.encode("ascii", "backslashreplace").decode("ascii")

@@ -24,6 +24,9 @@ def render_sidebar(configuration_page=None):
         st.markdown(
             "[Documentation des scripts Siril](https://siril.readthedocs.io/en/latest/Scripts.html)"
         )
+        st.markdown(
+            "[Astrophotographie SIkuath](https://sikuath.github.io/Astrophotographie/)"
+        )
         st.divider()
         st.caption(
             "© 2026 **Sikuath** — MAST_Siril  \n"

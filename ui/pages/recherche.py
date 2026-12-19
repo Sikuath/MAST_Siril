@@ -150,6 +150,7 @@ def render_mast_search_status():
         st.session_state["products"] = []
         st.session_state["previews"] = []
         st.session_state["selected_observation_ids"] = []
+        st.session_state["mosaic_extension_ids"] = []
         st.session_state["preview_observation_index"] = 0
     elif job["status"] == "cancelled" or job["cancellation"].cancelled:
         st.session_state["mast_search_notice"] = "Recherche MAST annulée."
@@ -358,6 +359,7 @@ def render():
         st.session_state["observations"] = []
         st.session_state["products"] = []
         st.session_state["previews"] = []
+        st.session_state["mosaic_proposal_history"] = {}
         st.session_state.pop("products_selection_context", None)
         st.session_state.pop("product_selection_notices", None)
         st.session_state["observation_editor_generation"] = (
@@ -464,7 +466,7 @@ def render():
         selected_observations = [
             id_to_obs[obsid] for obsid in selected_ids if obsid in id_to_obs
         ]
-        coverage_reference = render_observation_coverage(selected_observations)
+        coverage_reference = render_observation_coverage(selected_observations, observations)
         products_context = (tuple(selected_ids), coverage_reference)
         previous_context = st.session_state.get("products_selection_context")
         if previous_context is not None and previous_context != products_context:
@@ -525,7 +527,10 @@ def render():
                         reverse=True,
                     )
                     automatic, notices = select_jwst_products(
-                        loaded, selected_observations, coverage_reference
+                        loaded,
+                        selected_observations,
+                        coverage_reference,
+                        extension_ids=st.session_state.get("mosaic_extension_ids", []),
                     )
                     for index, product in enumerate(loaded):
                         product["_auto_selected"] = index in automatic

@@ -22,8 +22,10 @@ def render():
     st.title("🎨 Recomposition et palettes")
     st.markdown(
         "Choisissez trois mosaïques par ordre de longueur d'onde croissante. "
-        "Les palettes associent ces bandes infrarouges à des couleurs visibles : "
-        "ce sont des fausses couleurs, pas une composition SHO ni une mesure photométrique."
+        "Les palettes associent les bandes à des couleurs visibles. Le préréglage "
+        "Hubble (SHO) mélange 80 % de la bande longue et 20 % de la moyenne en rouge, "
+        "70 % de la moyenne et 30 % de la courte en vert, et la courte en bleu. "
+        "Cela ne garantit pas que les filtres correspondent aux raies SII, Hα et OIII."
     )
     st.caption(
         "Les mosaïques sont alignées sur la couverture la plus étendue et à la "
@@ -170,12 +172,15 @@ def render():
         help="Copie la bande alignée sans appliquer la palette ni l'étirement de l'aperçu.",
         width=360,
     )
-    prefix = Path(st.text_input(
-        "Préfixe des fichiers FITS de sortie", value=str(folder / "palette_JWST"), width=600
-    )).expanduser()
+    output_folder = st.text_input(
+        "Dossier de sortie des couches FITS",
+        value=str(folder),
+        help="Les noms sont générés automatiquement : télescope_objet_couche.fit.",
+        width=600,
+    )
     if st.button("Enregistrer les couches FITS", type="primary"):
-        if prefix.suffix and prefix.suffix.lower() not in (".fits", ".fit", ".fts"):
-            st.error("Le préfixe doit être sans extension ou avoir une extension FITS.")
+        if not output_folder.strip():
+            st.error("Indiquez un dossier de sortie pour les couches FITS.")
         else:
             try:
                 with st.spinner("Création des couches FITS…"):
@@ -189,7 +194,7 @@ def render():
                             selected[index], aligned["units"][index],
                         )
                     outputs = save_palette_rgb(
-                        prefix, rgb, aligned["header"], selected, coefficients, label,
+                        output_folder, rgb, aligned["header"], selected, coefficients, label,
                         luminance=luminance,
                     )
             except (OSError, ValueError) as exc:

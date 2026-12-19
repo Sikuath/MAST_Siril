@@ -51,6 +51,8 @@ class DownloadCancellation:
     def __init__(self):
         self._event = threading.Event()
         self._paused = False
+        self._lock = threading.Lock()
+        self._responses = set()
 
     @property
     def cancelled(self):
@@ -63,15 +65,37 @@ class DownloadCancellation:
     def cancel(self):
         self._paused = False
         self._event.set()
+        self._close_responses()
 
     def pause(self):
         if not self.cancelled:
             self._paused = True
             self._event.set()
+            self._close_responses()
 
     def check(self):
         if self.cancelled:
             raise DownloadCancelled("Téléchargement arrêté.")
+
+    def attach_response(self, response):
+        with self._lock:
+            if self.cancelled:
+                response.close()
+                raise DownloadCancelled("Téléchargement arrêté.")
+            self._responses.add(response)
+
+    def detach_response(self, response):
+        with self._lock:
+            self._responses.discard(response)
+
+    def _close_responses(self):
+        with self._lock:
+            responses = tuple(self._responses)
+        for response in responses:
+            try:
+                response.close()
+            except OSError:
+                pass
 
 
 class MastRequestCancellation:
@@ -576,48 +600,52 @@ def _fetch_product(
         headers=headers,
     )
     try:
-        with urllib.request.urlopen(request, timeout=30 if cancellation else 300) as response:
+        with urllib.request.urlopen(request, timeout=300) as response:
             if cancellation:
-                cancellation.check()
-            resumed = bool(offset) and getattr(response, "status", 200) == 206
-            response_size = int(response.headers.get("Content-Length", 0) or 0)
-            if resumed:
-                response_size += offset
-            total_size = response_size or expected_size
-            received = offset if resumed else 0
-            with open(temp_path, "ab" if resumed else "wb") as output:
-                while True:
-                    if cancellation:
-                        cancellation.check()
-                    read = getattr(response, "read1", response.read)
-                    chunk = read(1024 * 1024)
-                    if cancellation:
-                        cancellation.check()
-                    if not chunk:
-                        break
-                    output.write(chunk)
-                    received += len(chunk)
-                    if bytes_callback:
-                        bytes_callback(len(chunk))
-                    if progress_callback and total_size:
-                        progress_callback(min(received / total_size, 1.0))
+                cancellation.attach_response(response)
+            try:
+                if cancellation:
+                    cancellation.check()
+                resumed = bool(offset) and getattr(response, "status", 200) == 206
+                response_size = int(response.headers.get("Content-Length", 0) or 0)
+                if resumed:
+                    response_size += offset
+                total_size = response_size or expected_size
+                received = offset if resumed else 0
+                with open(temp_path, "ab" if resumed else "wb") as output:
+                    while True:
+                        if cancellation:
+                            cancellation.check()
+                        read = getattr(response, "read1", response.read)
+                        chunk = read(1024 * 1024)
+                        if cancellation:
+                            cancellation.check()
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        received += len(chunk)
+                        if bytes_callback:
+                            bytes_callback(len(chunk))
+                        if progress_callback and total_size:
+                            progress_callback(min(received / total_size, 1.0))
 
-            if response_size and received != response_size:
-                raise RuntimeError(
-                    f"Téléchargement interrompu : {received} octets reçus, "
-                    f"{response_size} attendus."
-                )
-            validate_fits(temp_path, expected_size or None, cancellation)
-            if cancellation:
-                cancellation.check()
-            temp_path.replace(final_path)
-            return "Téléchargé", final_path
+                if response_size and received != response_size:
+                    raise RuntimeError(
+                        f"Téléchargement interrompu : {received} octets reçus, "
+                        f"{response_size} attendus."
+                    )
+                validate_fits(temp_path, expected_size or None, cancellation)
+                if cancellation:
+                    cancellation.check()
+                temp_path.replace(final_path)
+                return "Téléchargé", final_path
+            finally:
+                if cancellation:
+                    cancellation.detach_response(response)
     except Exception as exc:
         keep_partial = bool(cancellation and cancellation.paused)
         if temp_path.exists() and not keep_partial:
             temp_path.unlink()
-        if cancellation and cancellation.cancelled and isinstance(
-            exc, (TimeoutError, urllib.error.URLError, http.client.HTTPException)
-        ):
+        if cancellation and cancellation.cancelled:
             raise DownloadCancelled("Téléchargement arrêté.") from exc
         raise

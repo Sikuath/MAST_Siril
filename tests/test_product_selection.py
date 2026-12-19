@@ -89,6 +89,44 @@ class ProductSelectionTests(unittest.TestCase):
             "visite": "001", "groupe": "02105",
         })
 
+    def test_selects_candidate_exposures_that_extend_selected_coverage(self):
+        selected_observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F090W", "POLYGON 0.5 0 2 0 2 1 0.5 1"),
+            observation("5", "F090W", "POLYGON 1.5 0 2.5 0 2.5 1 1.5 1"),
+        ]
+        products = [
+            product("1", "jw02739001001_02105_00001_nrcalong_i2d.fits"),
+            product("2", "jw02739001001_02105_00002_nrcalong_i2d.fits"),
+            product("5", "jw02739001001_02105_00005_nrcalong_i2d.fits"),
+        ]
+
+        selected, notices = select_jwst_products(
+            products,
+            selected_observations,
+            "1",
+            extension_ids={"5"},
+        )
+
+        self.assertEqual(selected, {0, 1, 2})
+        self.assertFalse(notices)
+
+    def test_does_not_select_candidate_that_does_not_extend_selected_coverage(self):
+        selected_observations = [
+            observation("1", "F090W", "POLYGON 0 0 0.5 0 0.5 1 0 1"),
+            observation("2", "F090W", "POLYGON 0.25 0 2 0 2 1 0.25 1"),
+            observation("5", "F090W", "POLYGON 1.1 0.1 1.4 0.1 1.4 0.9 1.1 0.9"),
+        ]
+
+        selected, _ = select_jwst_products(
+            [product("5")],
+            selected_observations,
+            "1",
+            extension_ids={"5"},
+        )
+
+        self.assertFalse(selected)
+
     def test_page_counts_selected_products_by_filter_and_unknown(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
         app = AppTest.from_file(str(page))

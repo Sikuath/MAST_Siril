@@ -1,10 +1,16 @@
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from core.coverage import calculate_coverage, coverage_group, parse_region
+from core.coverage import (
+    calculate_coverage,
+    coverage_group,
+    parse_region,
+    suggest_mosaic_observations,
+)
 
 
 def observation(obsid, filters, region):
@@ -124,6 +130,238 @@ class CoverageTests(unittest.TestCase):
         self.assertIsNotNone(common)
         with self.assertRaises(ValueError):
             parse_region("POLYGON 0 0 1 1 NaN 2")
+
+    def test_suggests_gaps_and_overlapping_extensions_in_existing_groups(self):
+        selected = [
+            observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
+            observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+        ]
+        candidates = [
+            *selected,
+            observation("3", "F200W", "POLYGON 1 0 2 0 2 1 1 1"),
+            observation("4", "F200W", "POLYGON 0 0 3 0 3 1 0 1"),
+            observation("5", "F200W", "POLYGON 3 0 4 0 4 1 3 1"),
+            observation("6", "F200W", ""),
+            observation("7", "F444W", "POLYGON 0 0 3 0 3 1 0 1"),
+            observation("8", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+        ]
+        suggestions, errors = suggest_mosaic_observations(selected, candidates, "1")
+        self.assertEqual(
+            [item["observation"]["obsid"] for item in suggestions], ["4", "3"]
+        )
+        self.assertAlmostEqual(suggestions[0]["missing_percent"], 50, delta=0.1)
+        self.assertAlmostEqual(suggestions[0]["extension_percent"], 50, delta=0.1)
+        self.assertGreater(suggestions[0]["overlap_percent"], 30)
+        self.assertAlmostEqual(suggestions[1]["extension_percent"], 0, delta=0.1)
+        self.assertEqual(set(errors), {"6"})
+
+    def test_suggestions_require_overlap_to_extend_and_exclude_other_instruments(self):
+        selected = [
+            observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
+        ]
+        different_instrument = observation("4", "F090W", "POLYGON 1 0 3 0 3 1 1 1")
+        different_instrument["instrument_name"] = "NIRISS"
+        candidates = [
+            observation("2", "F090W", "POLYGON 1 0 3 0 3 1 1 1"),
+            observation("3", "F090W", "POLYGON 2 0 3 0 3 1 2 1"),
+            different_instrument,
+        ]
+        suggestions, errors = suggest_mosaic_observations(selected, candidates, "1")
+        self.assertEqual([item["observation"]["obsid"] for item in suggestions], ["2"])
+        self.assertAlmostEqual(suggestions[0]["missing_percent"], 0, delta=0.1)
+        self.assertAlmostEqual(suggestions[0]["extension_percent"], 50, delta=0.1)
+        self.assertFalse(errors)
+
+    def test_suggestions_handle_longitude_wrap(self):
+        selected = [
+            observation("1", "F090W", "POLYGON 359.9 -0.1 0.1 -0.1 0.1 0.1 359.9 0.1"),
+        ]
+        candidates = [
+            observation("2", "F090W", "POLYGON 0 -0.1 0.2 -0.1 0.2 0.1 0 0.1"),
+        ]
+        suggestions, errors = suggest_mosaic_observations(selected, candidates, "1")
+        self.assertEqual([item["observation"]["obsid"] for item in suggestions], ["2"])
+        self.assertAlmostEqual(suggestions[0]["extension_percent"], 50, delta=0.1)
+        self.assertFalse(errors)
+
+    def test_candidate_panel_lists_search_results_without_selecting_them(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = [
+            observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
+            observation("2", "F090W", "POLYGON 1 0 3 0 3 1 1 1"),
+        ]
+        app.session_state["selected_observation_ids"] = ["1"]
+        app.session_state["mosaic_candidates"] = True
+        app.run()
+        self.assertFalse(app.exception)
+        table = next(
+            frame.value for frame in app.dataframe if "Extension (%)" in frame.value.columns
+        )
+        self.assertEqual(table["Observation"].tolist(), ["2"])
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1"])
+        app.session_state["selected_observation_ids"] = ["1", "2"]
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Aucune observation candidate" in item.value for item in app.info))
+
+    def test_extension_checkbox_adds_extending_observation_to_selection(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F090W", "POLYGON 0.5 0 2 0 2 1 0.5 1"),
+            observation("3", "F090W", "POLYGON 1.5 0 2.5 0 2.5 1 1.5 1"),
+            observation("4", "F090W", "POLYGON 1.5 0 3 0 3 1 1.5 1"),
+        ]
+        app.session_state["selected_observation_ids"] = ["1", "2"]
+        app.session_state["mosaic_candidates"] = True
+        app.run()
+        self.assertFalse(app.exception)
+
+        suggestions = next(
+            item for item in app.dataframe
+            if "Extension (%)" in item.value.columns
+        ).value
+        self.assertIn("Télécharger", suggestions.columns)
+        self.assertEqual(suggestions["Observation"].tolist(), ["4", "3"])
+        selected_candidate_row = int(
+            suggestions.index[suggestions["Observation"] == "3"][0]
+        )
+        app.session_state["mosaic_suggestions_1_1_2"] = {
+            "edited_rows": {selected_candidate_row: {"Télécharger": True}},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3"])
+        self.assertEqual(app.session_state["mosaic_extension_ids"], ["3"])
+        component = app.get("component_instance")[0]
+        self.assertEqual(
+            json.loads(component.proto.json_args)["selected_ids"], ["1", "2", "3"]
+        )
+        proposals = next(
+            item for item in app.dataframe
+            if "Extension (%)" in item.value.columns
+        ).value
+        selected_candidate_row = int(
+            proposals.index[proposals["Observation"] == "3"][0]
+        )
+        self.assertEqual(set(proposals["Observation"]), {"3", "4"})
+        self.assertTrue(proposals.loc[selected_candidate_row, "Télécharger"])
+
+        app.session_state["mosaic_suggestions_1_1_2_3"] = {
+            "edited_rows": {selected_candidate_row: {"Télécharger": False}},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2"])
+        self.assertEqual(app.session_state["mosaic_extension_ids"], [])
+        component = app.get("component_instance")[0]
+        self.assertEqual(
+            json.loads(component.proto.json_args)["selected_ids"], ["1", "2"]
+        )
+        proposals = next(
+            item for item in app.dataframe
+            if "Extension (%)" in item.value.columns
+        ).value
+        self.assertEqual(proposals["Observation"].tolist(), ["4", "3"])
+        self.assertEqual(proposals["Télécharger"].tolist(), [False, False])
+        selected_candidate_row = int(
+            proposals.index[proposals["Observation"] == "3"][0]
+        )
+        app.session_state["mosaic_suggestions_1_1_2"] = {
+            "edited_rows": {selected_candidate_row: {"Télécharger": True}},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3"])
+        self.assertEqual(app.session_state["mosaic_extension_ids"], ["3"])
+
+        def products(obsid):
+            filename = (
+                f"jw02739001001_02105_0000{obsid}_nrcalong_i2d.fits"
+            )
+            return [{
+                "parent_obsid": obsid,
+                "obsID": f"exposure-{obsid}",
+                "productType": "SCIENCE",
+                "productFilename": filename,
+                "dataURI": f"mast:JWST/product/{filename}",
+                "dataRights": "PUBLIC",
+                "calib_level": 2,
+                "filters": "F090W",
+                "instrument_name": "NIRCAM",
+                "size": 1,
+            }]
+
+        with patch("core.mast.get_products", side_effect=products):
+            next(
+                button for button in app.button
+                if "Charger les produits FITS" in button.label
+            ).click().run()
+
+        self.assertFalse(app.exception)
+        products_table = next(
+            frame.value for frame in app.dataframe if "Nom" in frame.value.columns
+        )
+        self.assertEqual(products_table["Télécharger"].tolist(), [True, True, True])
+
+    def test_unevaluable_candidates_can_be_added_and_their_products_loaded(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = [
+            observation("0", "F090W", ""),
+            observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
+            observation("2", "F090W", "POSITION 1 2"),
+        ]
+        app.session_state["selected_observation_ids"] = ["1"]
+        app.session_state["products_selection_context"] = (("1",), "1")
+        app.session_state["mosaic_candidates"] = True
+        app.run()
+        self.assertFalse(app.exception)
+        table = next(frame.value for frame in app.dataframe if "Motif" in frame.value.columns)
+        self.assertEqual(table["Observation"].tolist(), ["0", "2"])
+        self.assertIn("absente", table["Motif"].iloc[0])
+        self.assertIn("non pris en charge", table["Motif"].iloc[1])
+
+        app.multiselect[0].select("0").select("2").run()
+        next(button for button in app.button if button.label == "Ajouter à la sélection").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["0", "1", "2"])
+        self.assertEqual(app.session_state["coverage_reference"], "1")
+        self.assertTrue(any("Rechargez" in warning.value for warning in app.warning))
+        component = app.get("component_instance")[0]
+        self.assertEqual(
+            json.loads(component.proto.json_args)["selected_ids"], ["0", "1", "2"]
+        )
+
+        def products(obsid):
+            filename = f"jw02739001001_02105_0000{obsid}_nrcalong_i2d.fits"
+            return [{
+                "parent_obsid": obsid,
+                "obsID": f"exposure-{obsid}",
+                "productType": "SCIENCE",
+                "productFilename": filename,
+                "dataURI": f"mast:JWST/product/{filename}",
+                "dataRights": "PUBLIC",
+                "calib_level": 2,
+                "size": 1,
+            }]
+
+        with patch("core.mast.get_products", side_effect=products):
+            next(button for button in app.button if "Charger les produits FITS" in button.label).click().run()
+        self.assertFalse(app.exception)
+        products_table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
+        self.assertEqual(set(products_table["Observation"]), {"0", "1", "2"})
+        self.assertFalse(products_table.loc[products_table["Observation"] == "0", "Télécharger"].iloc[0])
+        self.assertTrue(any("Observation 0" in warning.value for warning in app.warning))
 
     def test_search_page_displays_incomplete_coverage_before_loading_products(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"

@@ -224,6 +224,55 @@ class DownloadCancellationTests(unittest.TestCase):
             download_product(selected, Path(folder), bytes_callback=received.append)
             self.assertEqual(received, [])
 
+    def test_slow_download_does_not_use_the_short_cancellation_timeout(self):
+        selected = product("slow-image.fits")
+
+        def delayed_response(request, timeout):
+            if timeout < 60:
+                raise TimeoutError("timed out")
+            return response(FITS_DATA)
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("core.mast.urllib.request.urlopen", side_effect=delayed_response):
+                result, path = download_product(
+                    selected,
+                    Path(folder),
+                    cancellation=DownloadCancellation(),
+                )
+            self.assertEqual(result, "Téléchargé")
+            self.assertEqual(path.read_bytes(), FITS_DATA)
+
+    def test_cancel_closes_active_response_and_unblocks_download(self):
+        reading = threading.Event()
+        closed = threading.Event()
+
+        class BlockingResponse(BytesIO):
+            headers = {"Content-Length": str(len(FITS_DATA))}
+
+            def read1(self, size):
+                reading.set()
+                if not closed.wait(5):
+                    raise TimeoutError("test timed out")
+                return super().read1(size)
+
+            def close(self):
+                closed.set()
+                super().close()
+
+        with tempfile.TemporaryDirectory() as folder:
+            job = DownloadJob([product("blocked.fits")], folder, "M16")
+            with patch("core.mast.urllib.request.urlopen", return_value=BlockingResponse(FITS_DATA)):
+                worker = threading.Thread(target=job.run)
+                worker.start()
+                try:
+                    self.assertTrue(reading.wait(5))
+                    job.cancel()
+                finally:
+                    worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(job.snapshot()["status"], "cancelled")
+            self.assertEqual(job.snapshot()["errors"], [])
+
     def test_cancel_before_download_does_not_open_network(self):
         cancellation = DownloadCancellation()
         cancellation.cancel()

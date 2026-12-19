@@ -113,8 +113,9 @@ def align_mosaics(paths, channels=CHANNELS):
         int(np.ceil(size / scale_factor)) for size in reference_data.shape
     )
     reference_header = reference_wcs.to_header(relax=True)
-    if reference_source_header.get("OBJECT"):
-        reference_header["OBJECT"] = reference_source_header["OBJECT"]
+    for keyword in ("OBJECT", "TARGNAME", "TELESCOP"):
+        if reference_source_header.get(keyword):
+            reference_header[keyword] = reference_source_header[keyword]
 
     layers = []
     units = []
@@ -178,7 +179,7 @@ def preview_rgb(rgb, white_level):
     return np.moveaxis((np.clip(scaled, 0, 1) * 255).astype(np.uint8), 0, -1)
 
 
-def save_rgb_channels(prefix, rgb, header, luminance=None):
+def save_rgb_channels(prefix, rgb, header, luminance=None, extension=".fits"):
     if rgb.ndim != 3 or rgb.shape[0] != 3:
         raise ValueError("Trois couches RVB sont nécessaires pour l'export.")
     if luminance is not None and luminance[0].shape != rgb.shape[1:]:
@@ -188,7 +189,7 @@ def save_rgb_channels(prefix, rgb, header, luminance=None):
         prefix = prefix.with_suffix("")
     channels = ("R", "V", "B") if luminance is None else ("R", "V", "B", "L")
     outputs = tuple(
-        prefix.with_name(f"{prefix.name}_{channel}.fits") for channel in channels
+        prefix.with_name(f"{prefix.name}_{channel}{extension}") for channel in channels
     )
     existing = [path for path in outputs if path.exists()]
     if existing:

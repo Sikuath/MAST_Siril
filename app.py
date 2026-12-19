@@ -23,6 +23,7 @@ configuration_page = st.Page(
 pages = [
     st.Page("ui/pages/recherche.py", title="Recherche MAST", icon="🔭", default=True),
     st.Page("ui/pages/mosaiques.py", title="Mosaïques JWST", icon="🧩"),
+    st.Page("ui/pages/mosaiques_hst.py", title="Mosaïques HST", icon="🧩"),
     st.Page("ui/pages/palettes_jwst.py", title="Recomposition et palettes", icon="🎨"),
     st.Page("ui/pages/traitement_siril.py", title="Ouverture de Siril", icon="🌌"),
     configuration_page,

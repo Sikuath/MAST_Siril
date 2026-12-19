@@ -7,9 +7,9 @@ les produits de chaque mission avec l’application.
 - [HST](./HST.md)
 - [Roman](./ROMAN.md)
 
-Ces pages sont des trames à compléter : elles ne constituent pas encore des
-consignes de téléchargement. D’autres pages pourront être ajoutées pour les
-missions prises en charge par l’application.
+La page JWST décrit les fonctions disponibles dans l’application. Les pages
+HST et Roman restent des trames à compléter. D’autres pages pourront être
+ajoutées pour les missions prises en charge par l’application.
 
 Pour l’utilisation actuelle de la recherche et du téléchargement, voir le
 [guide principal](../README.md#recherche-et-téléchargement).

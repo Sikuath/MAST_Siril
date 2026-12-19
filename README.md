@@ -110,7 +110,17 @@ Dans **Recherche MAST** :
    observation comme zone de référence : la carte et les pourcentages montrent
    la couverture estimée de chaque groupe et la zone commune. Les observations
    sont regroupées par combinaison de filtres, mission, instrument et cible ;
-   les empreintes absentes ou non interprétables sont signalées. Chargez ensuite
+   les empreintes absentes ou non interprétables sont signalées. À droite de la
+   carte, ouvrez **Observations candidates** pour voir les observations non
+   cochées du même groupe susceptibles de combler la référence ou d'étendre la
+   mosaïque avec recouvrement. Cochez **Ajouter automatiquement les observations
+   qui agrandissent la mosaïque** pour ajouter les candidates qui étendent la
+   couverture ; après chargement de leurs produits, leurs expositions JWST sont
+   présélectionnées. Le classement utilise les empreintes estimées des
+   observations, pas les empreintes propres aux fichiers. Cochez les
+   observations voulues dans le tableau de recherche. Les candidates dont
+   l'empreinte est inutilisable sont listées avec leur motif et peuvent être
+   ajoutées manuellement ; leur couverture reste indéterminée. Chargez ensuite
    les produits associés. Les expositions JWST individuelles `_i2d.fits`
    publiques de niveau 2, associées par MAST aux observations cochées et
    recoupant la référence, sont présélectionnées ; les images combinées de
@@ -170,6 +180,28 @@ permet de choisir un autre dossier. Le rapport final est affiché dans le
 terminal, sans créer de fichier de rapport. Le traitement n'est pas lancé
 automatiquement après le téléchargement.
 
+### Mosaïques HST
+
+Dans **Mosaïques HST**, indiquez le dossier contenant les images et, si besoin,
+un dossier de sortie. L’application recherche récursivement les produits HST
+`_drc.fits`, `_drz.fits`, `_flc.fits` et `_flt.fits`. Chaque type est traité
+séparément, par cible, instrument, détecteur, filtre et unité. Les mosaïques et
+leurs cartes d’empreinte sont enregistrées dans `MOSAICS_HST` par défaut. Les
+produits à plusieurs extensions scientifiques utilisent chaque extension `SCI`
+valide avec son WCS.
+
+Le script autonome
+[`telescope/HST/HST_Mosaic.py`](./telescope/HST/HST_Mosaic.py) peut aussi être
+lancé directement :
+
+```bash
+python telescope/HST/HST_Mosaic.py ~/Astro/MAST
+```
+
+L'option `--output` permet de choisir un autre dossier de sortie. Les mosaïques
+HST peuvent être sélectionnées dans **Recomposition et palettes** comme les
+mosaïques JWST.
+
 ### Recomposition et palettes
 
 Dans **Recomposition et palettes**, sélectionnez trois mosaïques en indiquant leurs
@@ -182,6 +214,17 @@ ajustez ses cinq coefficients ; l'aperçu est actualisé.
 Ces mélanges sont inspirés des palettes SHO mais utilisent les bandes choisies,
 sans supposer qu'elles correspondent à SII, Hα ou OIII :
 
+Le préréglage **Hubble (SHO)** reprend les coefficients d’Astro Studio :
+`R = 0,8 × longue + 0,2 × moyenne`, `V = 0,7 × moyenne + 0,3 × courte` et
+`B = courte`. Il s'agit d'un mélange de couleurs ; les filtres sélectionnés ne
+sont pas nécessairement les raies SII, Hα et OIII.
+Le préréglage **Foraxx Pro**, également repris d’Astro Studio, utilise
+`R = 0,6 × longue + 0,4 × moyenne`, `V = 0,4 × moyenne + 0,6 × courte`
+et `B = courte`. Il est identique à **Transitions douces**.
+Les noms des couches utilisent automatiquement le télescope (`TELESCOP`) et
+l'objet (`OBJECT` ou `TARGNAME`) de la mosaïque de référence, par exemple
+`HST_M16_R.fit`. Ces métadonnées doivent être présentes pour l'export.
+
 ```text
 R = R_longue × longue + R_moyenne × moyenne
 V = V_moyenne × moyenne + V_courte × courte
@@ -192,9 +235,9 @@ Les coefficients ne sont pas normalisés. Les valeurs négatives après mélange
 sont ramenées à zéro et les pixels sans couverture commune restent invalides.
 Il s'agit de fausses couleurs destinées à la visualisation, pas d'une
 calibration photométrique ; vérifiez les unités, car les niveaux des bandes ne
-sont pas harmonisés. L'étirement ne concerne que l'aperçu. Choisissez un préfixe
-et cliquez sur **Enregistrer les couches FITS** pour obtenir trois FITS 2D
-distincts, suffixés `_R`, `_V` et `_B`. Chaque fichier conserve la grille WCS,
+sont pas harmonisés. L'étirement ne concerne que l'aperçu. Choisissez un dossier
+de sortie et cliquez sur **Enregistrer les couches FITS** pour obtenir trois FITS 2D
+distincts, suffixés `_R.fit`, `_V.fit` et `_B.fit`. Chaque fichier conserve la grille WCS,
 les noms des sources et les coefficients dans son historique. Un fichier
 existant bloque l'export plutôt que d'être écrasé.
 

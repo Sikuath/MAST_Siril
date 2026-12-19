@@ -3,7 +3,7 @@ import pandas as pd
 import streamlit as st
 from shapely.errors import GEOSException
 
-from core.coverage import calculate_coverage, coverage_group
+from core.coverage import calculate_coverage, coverage_group, suggest_mosaic_observations
 from core.mast import get_obsid
 
 
@@ -93,7 +93,7 @@ def coverage_chart(reference, filters, common):
     )
 
 
-def render_observation_coverage(observations):
+def render_observation_coverage(observations, candidates=()):
     st.subheader("🗺️ Couverture des filtres")
     st.caption(
         "Cochez les observations à comparer. Les contours MAST sont des estimations "
@@ -108,6 +108,7 @@ def render_observation_coverage(observations):
     reference_id = st.selectbox(
         "Zone de référence",
         list(by_id),
+        key="coverage_reference",
         format_func=lambda obsid: (
             f"{obsid} · {coverage_group(by_id[obsid])}"
         ),
@@ -171,10 +172,177 @@ def render_observation_coverage(observations):
         "Contours colorés : couverture regroupée ; blanc pointillé : "
         "référence ; jaune : zone commune connue dans la référence."
     )
-    st.altair_chart(
-        coverage_chart(reference, filters, common),
-        width="content",
-        height=min(1200, 590 + 15 * len(filters)),
-        theme=None,
-    )
+    chart_column, suggestions_column = st.columns([3, 2], gap="large")
+    with chart_column:
+        st.altair_chart(
+            coverage_chart(reference, filters, common),
+            width="content",
+            height=min(1200, 590 + 15 * len(filters)),
+            theme=None,
+        )
+    with suggestions_column:
+        panel = st.expander(
+            "🔎 Observations candidates", key="mosaic_candidates", on_change="rerun"
+        )
+        if panel.open:
+            with panel:
+                st.caption(
+                    "Observations candidates du même groupe (filtres, mission, "
+                    "instrument et cible), classées par gain estimé. La colonne "
+                    "Télécharger reste synchronisée avec le tableau principal."
+                )
+                try:
+                    suggestions, candidate_errors = suggest_mosaic_observations(
+                        observations, candidates, reference_id
+                    )
+                except (ValueError, GEOSException) as exc:
+                    st.error(f"Recherche des candidats impossible : {exc}")
+                else:
+                    selected_ids = {
+                        str(get_obsid(observation))
+                        for observation in observations
+                    }
+                    proposal_history = st.session_state.setdefault(
+                        "mosaic_proposal_history", {}
+                    )
+                    suggestion_by_id = {
+                        str(get_obsid(item["observation"])): item
+                        for item in suggestions
+                    }
+                    proposal_history.update(suggestion_by_id)
+                    proposal_by_id = {
+                        **suggestion_by_id,
+                        **{
+                            obsid: proposal_history[obsid]
+                            for obsid in selected_ids & proposal_history.keys()
+                            if obsid not in suggestion_by_id
+                        },
+                    }
+                    proposal_items = sorted(
+                        proposal_by_id.values(),
+                        key=lambda item: (
+                            -item["missing_percent"],
+                            -item["extension_percent"],
+                            str(get_obsid(item["observation"])),
+                        ),
+                    )
+                    if proposal_items:
+                        suggestion_rows = pd.DataFrame([{
+                            "Télécharger": (
+                                str(get_obsid(item["observation"])) in selected_ids
+                            ),
+                            "Observation": str(get_obsid(item["observation"])),
+                            "Télescope": item["observation"].get("obs_collection", ""),
+                            "Instrument": item["observation"].get("instrument_name", ""),
+                            "Filtres": item["observation"].get("filters", ""),
+                            "Référence ajoutée (%)": round(item["missing_percent"], 4),
+                            "Extension (%)": round(item["extension_percent"], 4),
+                            "Recouvrement (%)": round(item["overlap_percent"], 4),
+                        } for item in proposal_items])
+                        selected_ids_key = "_".join(
+                            sorted(selected_ids)
+                        )
+                        edited_suggestions = st.data_editor(
+                            suggestion_rows,
+                            key=f"mosaic_suggestions_{reference_id}_{selected_ids_key}",
+                            column_config={
+                                "Télécharger": st.column_config.CheckboxColumn(
+                                    "Télécharger",
+                                    help=(
+                                        "Cochez pour l'ajouter ou décochez-la "
+                                        "pour la retirer de la sélection."
+                                    ),
+                                )
+                            },
+                            disabled=[
+                                column for column in suggestion_rows.columns
+                                if column != "Télécharger"
+                            ],
+                            hide_index=True,
+                            num_rows="fixed",
+                            width="stretch",
+                        )
+                        selected_suggestions = set(
+                            edited_suggestions.loc[
+                                edited_suggestions["Télécharger"], "Observation"
+                            ]
+                        )
+                        proposal_ids = set(proposal_by_id)
+                        next_selected_ids = (
+                            selected_ids - proposal_ids
+                        ) | selected_suggestions
+                        extension_ids = (
+                            set(st.session_state.get("mosaic_extension_ids", []))
+                            - proposal_ids
+                            | {
+                                obsid for obsid in selected_suggestions
+                                if proposal_by_id[obsid]["extension_percent"] > 0
+                            }
+                        ) & next_selected_ids
+                        st.session_state["mosaic_extension_ids"] = sorted(extension_ids)
+                        if next_selected_ids != selected_ids:
+                            st.session_state["selected_observation_ids"] = list(
+                                dict.fromkeys(
+                                    str(get_obsid(observation))
+                                    for observation in [*candidates, *observations]
+                                    if str(get_obsid(observation))
+                                    in next_selected_ids
+                                )
+                            )
+                            st.rerun()
+                        st.caption(
+                            "Gains rapportés à la surface de référence ; recouvrement "
+                            "rapporté à celle du candidat. Une extension exige un "
+                            "recouvrement avec une observation du même groupe. "
+                            "Les contours sont estimés et les fichiers FITS restent à vérifier. "
+                            "Des empreintes sélectionnées manquantes peuvent surestimer les gains."
+                        )
+                    else:
+                        st.info(
+                            "Aucune observation candidate ne complète la couverture connue."
+                        )
+                    if candidate_errors:
+                        st.warning(
+                            f"{len(candidate_errors)} observation(s) non évaluables "
+                            "automatiquement : empreinte absente, invalide ou hors zone calculable."
+                        )
+                        ignored = {
+                            str(get_obsid(obs)): obs for obs in candidates
+                            if str(get_obsid(obs)) in candidate_errors
+                        }
+                        st.dataframe(
+                            pd.DataFrame([{
+                                "Observation": obsid,
+                                "Télescope": obs.get("obs_collection", ""),
+                                "Instrument": obs.get("instrument_name", ""),
+                                "Filtres": obs.get("filters", ""),
+                                "Motif": candidate_errors[obsid],
+                            } for obsid, obs in ignored.items()]),
+                            hide_index=True,
+                            width="stretch",
+                        )
+                        st.caption(
+                            "Ajoutez-les, chargez leurs produits FITS, puis cochez les fichiers "
+                            "à examiner. Leur couverture reste indéterminée sans empreinte valide."
+                        )
+                        manually_selected = st.multiselect(
+                            "Observations à examiner manuellement",
+                            list(ignored),
+                            format_func=lambda obsid: (
+                                f"{obsid} · {coverage_group(ignored[obsid])}"
+                            ),
+                            key="manual_mosaic_candidates",
+                        )
+                        if st.button(
+                            "Ajouter à la sélection", disabled=not manually_selected
+                        ):
+                            selected = {
+                                str(get_obsid(obs)) for obs in observations
+                            } | set(manually_selected)
+                            ordered = dict.fromkeys(
+                                str(get_obsid(obs)) for obs in [*candidates, *observations]
+                                if str(get_obsid(obs)) in selected
+                            )
+                            st.session_state["selected_observation_ids"] = list(ordered)
+                            st.rerun()
     return reference_id

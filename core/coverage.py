@@ -160,3 +160,59 @@ def calculate_coverage(observations, reference_id):
         if common is not None:
             common = common.intersection(geometry) if geometry is not None else None
     return reference, filters, common, errors
+
+
+def suggest_mosaic_observations(observations, candidates, reference_id):
+    reference, groups, _, _ = calculate_coverage(observations, reference_id)
+    selected_ids = {str(get_obsid(obs)) for obs in observations}
+    covered_groups = {
+        name: item["geometry"] for name, item in groups.items()
+        if item["geometry"] is not None
+    }
+    eligible = [
+        obs for obs in candidates
+        if str(get_obsid(obs)) not in selected_ids
+        and coverage_group(obs) in covered_groups
+    ]
+    if not eligible:
+        return [], {}
+
+    _, projected, errors = project_observations([*observations, *eligible], reference_id)
+    missing_areas = {
+        name: reference.difference(covered) for name, covered in covered_groups.items()
+    }
+    known_areas = {
+        name: reference.union(covered) for name, covered in covered_groups.items()
+    }
+    suggestions = []
+    tolerance = reference.area * 1e-8
+    for observation in eligible:
+        obsid = str(get_obsid(observation))
+        if obsid not in projected:
+            continue
+        geometry = projected[obsid]
+        group = coverage_group(observation)
+        covered = covered_groups[group]
+        missing_gain = geometry.intersection(missing_areas[group]).area
+        overlap = geometry.intersection(covered).area
+        extension = (
+            geometry.difference(known_areas[group]).area
+            if overlap > tolerance else 0
+        )
+        if missing_gain <= tolerance and extension <= tolerance:
+            continue
+        suggestions.append({
+            "observation": observation,
+            "missing_percent": missing_gain / reference.area * 100,
+            "extension_percent": extension / reference.area * 100,
+            "overlap_percent": overlap / geometry.area * 100,
+        })
+
+    suggestions.sort(
+        key=lambda item: (-item["missing_percent"], -item["extension_percent"],
+                          str(get_obsid(item["observation"])))
+    )
+    return suggestions, {
+        obsid: errors[obsid] for obsid in {str(get_obsid(obs)) for obs in eligible}
+        if obsid in errors
+    }

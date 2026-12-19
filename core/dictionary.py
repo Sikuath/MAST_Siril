@@ -337,7 +337,7 @@ def is_imaging_product(product):
 
     if mission == "HST":
 
-        # Produits scientifiques d'imagerie Hubble
+        # Images Hubble calibrées ou combinées, pas les fichiers de calibration.
         valid_suffixes = (
             "_drz.fits",
             "_drc.fits",
@@ -346,22 +346,10 @@ def is_imaging_product(product):
             "_flc.fits",
         )
 
-        if filename.endswith(valid_suffixes):
-            return True
-
-        # Exclure les produits intermédiaires WFPC2
-        if any(
-            suffix in filename
-            for suffix in (
-                "_c1f.fits",
-                "_c1m.fits",
-                "_d0f.fits",
-                "_d0m.fits",
-            )
-        ):
-            return False
-
-        return dataproduct_type == "IMAGE"
+        uncompressed_filename = (
+            filename[:-3] if filename.endswith(".gz") else filename
+        )
+        return uncompressed_filename.endswith(valid_suffixes)
 
     elif mission == "JWST":
         return download_JWST.is_imaging_product(filename, dataproduct_type)

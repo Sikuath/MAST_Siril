@@ -1,11 +1,11 @@
 from shapely.errors import GEOSException
 
-from core.coverage import project_observations
+from core.coverage import project_observations, suggest_mosaic_observations
 from core.mast import get_obsid
 from telescope.JWST.download_JWST import is_exposure_i2d_product
 
 
-def select_jwst_products(products, observations, reference_id):
+def select_jwst_products(products, observations, reference_id, extension_ids=()):
     selected = set()
     notices = []
     jwst = [
@@ -18,6 +18,30 @@ def select_jwst_products(products, observations, reference_id):
         return selected, [
             "Présélection JWST impossible : choisissez une zone de référence valide."
         ]
+    extension_ids = {str(obsid) for obsid in extension_ids}
+    extending_ids = set()
+    if extension_ids:
+        base_observations = [
+            obs for obs in observations
+            if str(get_obsid(obs)) not in extension_ids
+        ]
+        extension_candidates = [
+            obs for obs in jwst
+            if str(get_obsid(obs)) in extension_ids
+        ]
+        if base_observations and extension_candidates:
+            try:
+                suggestions, _ = suggest_mosaic_observations(
+                    base_observations, extension_candidates, reference_id
+                )
+            except (ValueError, GEOSException) as exc:
+                notices.append(f"Présélection des extensions impossible : {exc}")
+            else:
+                extending_ids = {
+                    str(get_obsid(item["observation"]))
+                    for item in suggestions
+                    if item["extension_percent"] > 0
+                }
     try:
         reference, projected, errors = project_observations(observations, reference_id)
     except (ValueError, GEOSException) as exc:
@@ -30,7 +54,10 @@ def select_jwst_products(products, observations, reference_id):
             notices.append(f"Observation {obsid} : empreinte indisponible ({errors[obsid]}).")
             continue
         try:
-            overlaps = reference.intersection(projected[obsid]).area > 0
+            overlaps = (
+                obsid in extending_ids
+                or reference.intersection(projected[obsid]).area > 0
+            )
         except GEOSException as exc:
             notices.append(f"Observation {obsid} : recouvrement incalculable ({exc}).")
             continue

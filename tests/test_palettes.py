@@ -25,6 +25,13 @@ from core.palettes import (
 from tests.test_lrvb import make_header
 
 
+def make_object_header(object_name="M16", telescope="HST"):
+    header = make_header()
+    header["OBJECT"] = object_name
+    header["TELESCOP"] = telescope
+    return header
+
+
 class PaletteTests(unittest.TestCase):
     def test_composition_mixes_without_normalization_and_masks_invalid_pixels(self):
         short = np.array([[10, 4, np.nan]], dtype=np.float32)
@@ -36,6 +43,23 @@ class PaletteTests(unittest.TestCase):
         self.assertTrue(np.isnan(rgb[:, 0, 2]).all())
         with self.assertRaises(ValueError):
             compose_palette([short, middle, long], (0, 1, 2, 0, 1))
+
+    def test_hubble_sho_preset_uses_astro_studio_coefficients(self):
+        short = np.array([[1]], dtype=np.float32)
+        middle = np.array([[2]], dtype=np.float32)
+        long = np.array([[3]], dtype=np.float32)
+
+        rgb = compose_palette([short, middle, long], PRESETS["Hubble (SHO)"])
+
+        self.assertEqual(PRESETS["Hubble (SHO)"], (0.8, 0.2, 0.7, 0.3, 1.0))
+        np.testing.assert_allclose(rgb[:, 0, 0], [2.8, 1.7, 1.0])
+
+    def test_foraxx_pro_preset_uses_astro_studio_coefficients(self):
+        layers = [np.array([[value]], dtype=np.float32) for value in (1, 2, 3)]
+
+        rgb = compose_palette(layers, PRESETS["Foraxx Pro"])
+
+        np.testing.assert_allclose(rgb[:, 0, 0], [2.6, 1.4, 1.0])
 
     def test_personal_palettes_persist_reject_duplicates_and_invalid_files(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
@@ -120,55 +144,119 @@ class PaletteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             paths = [Path(folder) / f"{index}_mosaic.fits" for index in range(3)]
             for index, path in enumerate(paths):
-                fits.writeto(path, np.full((5, 5), index + 1, dtype=np.float32), make_header())
+                fits.writeto(
+                    path,
+                    np.full((5, 5), index + 1, dtype=np.float32),
+                    make_object_header(),
+                )
             layers, header, _, reference = align_mosaics(paths, CHANNELS)
             self.assertEqual(reference, "Courte")
             rgb = compose_palette(layers, PRESETS["Équilibrée"])
-            prefix = Path(folder) / "result.fits"
             outputs = save_palette_rgb(
-                prefix, rgb, header, paths, PRESETS["Équilibrée"], "Équilibrée"
+                folder, rgb, header, paths, PRESETS["Équilibrée"], "Équilibrée"
             )
             self.assertEqual([path.name for path in outputs], [
-                "result_R.fits", "result_V.fits", "result_B.fits"
+                "HST_M16_R.fit", "HST_M16_V.fit", "HST_M16_B.fit"
             ])
             for index, (channel, output) in enumerate(zip("RVB", outputs)):
                 with fits.open(output) as hdul:
                     self.assertEqual(hdul[0].data.ndim, 2)
                     np.testing.assert_allclose(hdul[0].data, rgb[index])
                     self.assertEqual(WCS(hdul[0].header).pixel_n_dim, 2)
+                    self.assertEqual(hdul[0].header["TELESCOP"], "HST")
                     self.assertIn(f"Channel {channel}", str(hdul[0].header["HISTORY"]))
                     self.assertIn("0_mosaic.fits", str(hdul[0].header["HISTORY"]))
                     self.assertIn("0.8 0.2 0.7 0.3 1", str(hdul[0].header["HISTORY"]))
             with self.assertRaises(OSError):
-                save_palette_rgb(prefix, rgb, header, paths, PRESETS["Équilibrée"], "test")
+                save_palette_rgb(folder, rgb, header, paths, PRESETS["Équilibrée"], "test")
+
+    def test_palette_export_requires_object_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(f"source_{channel}.fits") for channel in CHANNELS]
+            rgb = np.ones((3, 2, 2), dtype=np.float32)
+
+            with self.assertRaisesRegex(ValueError, "Nom d’objet absent"):
+                save_palette_rgb(
+                    folder,
+                    rgb,
+                    make_header(),
+                    paths,
+                    PRESETS["Équilibrée"],
+                    "Équilibrée",
+                )
+
+    def test_export_uses_telescope_and_target_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(f"source_{channel}.fits") for channel in CHANNELS]
+            rgb = np.ones((3, 2, 2), dtype=np.float32)
+            header = make_header()
+            header["TELESCOP"] = "JWST"
+            header["TARGNAME"] = "NGC 123/4"
+            source = Path(folder) / "reference_mosaic.fits"
+            fits.writeto(source, np.ones((5, 5), dtype=np.float32), header)
+            _, header, _, _ = align_mosaics([source] * 3, CHANNELS)
+            outputs = save_palette_rgb(
+                folder, rgb, header, paths, PRESETS["Équilibrée"], "test"
+            )
+            self.assertEqual(outputs[0].name, "JWST_NGC_123_4_R.fit")
+            with fits.open(outputs[0]) as hdul:
+                self.assertEqual(hdul[0].header["OBJECT"], "NGC 123/4")
+                self.assertEqual(hdul[0].header["TELESCOP"], "JWST")
+
+            del header["TELESCOP"]
+            with self.assertRaisesRegex(ValueError, "télescope absent"):
+                save_palette_rgb(
+                    folder, rgb, header, paths, PRESETS["Équilibrée"], "test"
+                )
+
+    def test_page_reports_missing_telescope_on_export(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            config = Path(folder) / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            source = Path(folder) / "source_mosaic.fits"
+            header = make_object_header()
+            del header["TELESCOP"]
+            fits.writeto(source, np.ones((5, 5), dtype=np.float32), header)
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+                for selectbox in app.selectbox:
+                    selectbox.select(source)
+                app.button[0].click().run()
+                app.button[2].click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("télescope absent" in item.value for item in app.error))
+            self.assertFalse(list(Path(folder).glob("*.fit")))
 
     def test_optional_luminance_export_and_existing_file(self):
         with tempfile.TemporaryDirectory() as folder:
-            prefix = Path(folder) / "result"
             paths = [Path(f"source_{channel}.fits") for channel in CHANNELS]
             rgb = np.ones((3, 2, 2), dtype=np.float32)
             layer = np.array([[-2, np.nan], [3, 4]], dtype=np.float32)
-            luminance = luminance_from_band(layer, make_header(), paths[1], "MJy/sr")
+            header = make_object_header("HH901")
+            luminance = luminance_from_band(layer, header, paths[1], "MJy/sr")
             outputs = save_palette_rgb(
-                prefix, rgb, make_header(), paths, PRESETS["Équilibrée"], "test",
+                folder, rgb, header, paths, PRESETS["Équilibrée"], "test",
                 luminance=luminance,
             )
-            self.assertEqual(outputs[-1].name, "result_L.fits")
+            self.assertEqual(outputs[-1].name, "HST_HH901_L.fit")
             with fits.open(outputs[-1]) as hdul:
                 np.testing.assert_array_equal(hdul[0].data, layer)
                 self.assertEqual(hdul[0].header["BUNIT"], "MJy/sr")
+                self.assertEqual(hdul[0].header["TELESCOP"], "HST")
                 self.assertEqual(WCS(hdul[0].header).pixel_n_dim, 2)
                 self.assertIn("source_Moyenne.fits", str(hdul[0].header["HISTORY"]))
 
             blocked = Path(folder) / "blocked"
-            (Path(folder) / "blocked_L.fits").write_bytes(b"existing")
+            blocked.mkdir()
+            (blocked / "HST_HH901_L.fit").write_bytes(b"existing")
             with self.assertRaises(FileExistsError):
                 save_palette_rgb(
-                    blocked, rgb, make_header(), paths, PRESETS["Équilibrée"], "test",
+                    blocked, rgb, header, paths, PRESETS["Équilibrée"], "test",
                     luminance=luminance,
                 )
-            self.assertFalse((Path(folder) / "blocked_R.fits").exists())
-            self.assertEqual((Path(folder) / "blocked_L.fits").read_bytes(), b"existing")
+            self.assertFalse((blocked / "HST_HH901_R.fit").exists())
+            self.assertEqual((blocked / "HST_HH901_L.fit").read_bytes(), b"existing")
 
     def test_page_exports_selected_band_as_luminance(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
@@ -180,7 +268,9 @@ class PaletteTests(unittest.TestCase):
                 values = [2, -1, 4]
                 for index, source in enumerate(sources):
                     fits.writeto(
-                        source, np.full((5, 5), values[index], dtype=np.float32), make_header()
+                        source,
+                        np.full((5, 5), values[index], dtype=np.float32),
+                        make_object_header(),
                     )
                 app = AppTest.from_file(str(page)).run()
                 app.text_input[0].set_value(folder).run()
@@ -188,16 +278,18 @@ class PaletteTests(unittest.TestCase):
                     selectbox.select(source)
                 app.button[0].click().run()
                 for index, channel in enumerate(CHANNELS):
+                    output_folder = Path(folder) / f"result_{index}"
+                    output_folder.mkdir()
                     app.selectbox[4].select(channel).run()
-                    app.text_input[2].set_value(str(Path(folder) / f"result_{index}"))
+                    app.text_input[2].set_value(str(output_folder))
                     app.button[2].click().run()
                     self.assertFalse(app.exception)
                     self.assertFalse(app.error)
-                    with fits.open(Path(folder) / f"result_{index}_L.fits") as hdul:
+                    with fits.open(output_folder / "HST_M16_L.fit") as hdul:
                         np.testing.assert_allclose(hdul[0].data, values[index])
                         self.assertIn(f"{index}_mosaic.fits", str(hdul[0].header["HISTORY"]))
                     for color, expected in zip("RVB", [3, 0, 2]):
-                        with fits.open(Path(folder) / f"result_{index}_{color}.fits") as hdul:
+                        with fits.open(output_folder / f"HST_M16_{color}.fit") as hdul:
                             np.testing.assert_allclose(hdul[0].data, expected)
 
     def test_page_saves_and_reuses_personal_palette_and_exports(self):
@@ -207,7 +299,11 @@ class PaletteTests(unittest.TestCase):
             config.write_text(json.dumps({"siril_path": "siril", "data_directory": folder}))
             self.enterContext(patch("core.siril.CONFIG_PATH", config))
             source = Path(folder) / "source_mosaic.fits"
-            fits.writeto(source, np.ones((5, 5), dtype=np.float32), make_header())
+            fits.writeto(
+                source,
+                np.ones((5, 5), dtype=np.float32),
+                make_object_header("HH901"),
+            )
             app = AppTest.from_file(str(page)).run()
             app.text_input[0].set_value(folder).run()
             for selectbox in app.selectbox:
@@ -215,6 +311,15 @@ class PaletteTests(unittest.TestCase):
             app.button[0].click().run()
             self.assertFalse(app.exception)
             self.assertEqual(len(app.slider), 5)
+            app.selectbox[3].select("Hubble (SHO)").run()
+            self.assertEqual(
+                [slider.value for slider in app.slider],
+                list(PRESETS["Hubble (SHO)"]),
+            )
+            app.selectbox[3].select("Foraxx Pro").run()
+            self.assertEqual(
+                [slider.value for slider in app.slider], [0.6, 0.4, 0.4, 0.6, 1.0]
+            )
             app.selectbox[3].select("Or et bleu").run()
             self.assertEqual([slider.value for slider in app.slider], list(PRESETS["Or et bleu"]))
             app.slider[0].set_value(0.42).run()
@@ -234,9 +339,9 @@ class PaletteTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
             self.assertEqual(existing.read_bytes(), b"existing")
-            self.assertFalse((Path(folder) / "palette_JWST_L.fits").exists())
+            self.assertFalse((Path(folder) / "HST_HH901_L.fit").exists())
             for channel, value in zip("RVB", [0.42, 1, 1]):
-                with fits.open(Path(folder) / f"palette_JWST_{channel}.fits") as hdul:
+                with fits.open(Path(folder) / f"HST_HH901_{channel}.fit") as hdul:
                     self.assertEqual(hdul[0].data.ndim, 2)
                     np.testing.assert_allclose(hdul[0].data[2, 2], value)
             restarted = AppTest.from_file(str(page)).run()

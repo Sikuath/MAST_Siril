@@ -55,6 +55,42 @@ class JWSTRulesTests(unittest.TestCase):
         self.assertEqual(product_quality_score(product), 100)
         self.assertEqual(product_type_score("HST", product["productFilename"]), 100)
 
+    def test_hst_only_keeps_interesting_calibrated_images(self):
+        observation = {
+            "obs_collection": "HST",
+            "dataproduct_type": "IMAGE",
+            "calib_level": 2,
+            "instrument_name": "ACS/WFC",
+        }
+        for filename in (
+            "hst_observation_drc.fits",
+            "hst_observation_drz.fits",
+            "hst_observation_drw.fits",
+            "hst_observation_flc.fits",
+            "hst_observation_flt.fits",
+            "hst_observation_drc.fits.gz",
+        ):
+            with self.subTest(filename=filename):
+                prepared = prepare_science_image_product({
+                    "productType": "SCIENCE",
+                    "productFilename": filename,
+                }, observation)
+                self.assertIsNotNone(prepared)
+
+        for filename in (
+            "hst_observation_dark.fits",
+            "hst_observation_bias.fits",
+            "hst_observation_raw.fits",
+            "hst_observation_c0f.fits",
+            "hst_observation.fits",
+        ):
+            with self.subTest(filename=filename):
+                prepared = prepare_science_image_product({
+                    "productType": "SCIENCE",
+                    "productFilename": filename,
+                }, observation)
+                self.assertIsNone(prepared)
+
     def test_selected_jwst_file_uses_shared_verified_download(self):
         header = b"SIMPLE  =".ljust(80) + b"END".ljust(80)
         fits_data = header.ljust(2880, b" ")
