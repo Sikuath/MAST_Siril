@@ -14,6 +14,34 @@ coordonnées, sélectionnez les observations voulues et chargez leurs produits.
 Les produits FITS calibrés et combinés sont classés avant les expositions
 individuelles ; vérifiez la sélection avant le téléchargement.
 
+## Comprendre un nom de fichier HST
+
+Exemple : **`ibdz14040_drz.fits`**.
+
+| Élément | Signification |
+|---|---|
+| `ibdz14040` | Nom racine (*rootname*) du produit HST. |
+| `i` | Instrument WFC3. |
+| `bdz` | Code du programme, associé à un identifiant de proposition HST. |
+| `14` | Identifiant du groupe d’observations, généralement celui de la visite. |
+| `040` | Identifiant du produit d’association ; il ne désigne pas nécessairement une exposition individuelle. |
+| `_drz` | Image scientifique calibrée et corrigée géométriquement avec l’algorithme *Drizzle*. |
+| `.fits` | Format de fichier astronomique FITS. |
+
+Le code `14` correspond souvent à la visite 14. Pour confirmer l’association
+de cet exemple avec la visite `12050_14` et le programme HST 12050, consultez
+les métadonnées MAST ou l’en-tête FITS : le nom seul ne donne pas directement
+le numéro de proposition à cinq chiffres.
+
+Un produit `_drz` dispose normalement d’un repérage céleste WCS et peut
+résulter de la combinaison de plusieurs expositions d’une association. Il peut
+aussi provenir d’une seule exposition : le suffixe ne suffit pas à déterminer
+combien d’images ont été combinées. Dans l’application, les fichiers `_drz`
+sont pris en charge pour créer des mosaïques.
+
+Sources : [convention de nommage HST](https://stdatu.stsci.edu/hlsp/ipppssoot.html)
+et [AstroDrizzle dans le pipeline HST](https://hst-docs.stsci.edu/drizzpac/chapter-5-drizzlepac-software-package/5-3-astrodrizzle-in-the-pipeline).
+
 ## Créer des mosaïques
 
 Dans **Mosaïques**, indiquez le dossier des images et, au besoin, un dossier
@@ -30,10 +58,10 @@ Pendant le traitement, un graphique affiche l’activité CPU du processus HST :
 100 % correspond à un cœur logique ; plusieurs cœurs peuvent dépasser 100 %.
 Le GPU n’est pas mesuré.
 
-Les produits `_drc` et `_drz` sont déjà corrigés et combinés ; `_flc` et `_flt`
-sont des expositions calibrées individuelles. Les deux familles ne sont jamais
-mélangées dans une même mosaïque. Vérifiez les unités et les filtres avant
-d’interpréter les résultats.
+Les produits `_drc` et `_drz` sont déjà corrigés et peuvent être combinés ;
+`_flc` et `_flt` sont des expositions calibrées individuelles. Les deux familles
+ne sont jamais mélangées dans une même mosaïque. Vérifiez les unités et les
+filtres avant d’interpréter les résultats.
 
 Dans **Recomposition et palettes**, le préréglage **Hubble (SHO)** reprend les
 coefficients d’Astro Studio : rouge = 0,8 × bande longue + 0,2 × moyenne,

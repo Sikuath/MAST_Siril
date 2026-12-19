@@ -215,7 +215,12 @@ mosaïques JWST.
 
 Dans **Recomposition et palettes**, sélectionnez trois mosaïques en indiquant leurs
 longueurs d'onde courte, moyenne et longue : l'ordre est choisi par l'utilisateur,
-il n'est pas déduit automatiquement des filtres. Le bouton **Aligner les couches**
+il n'est pas déduit automatiquement des filtres. La taille sur disque est affichée
+à côté de chaque fichier. Un tableau présente les filtres détectés dans les
+en-têtes FITS des mosaïques et leurs cibles chimiques indicatives, lorsqu’elles
+sont connues. Les raies et espèces répertoriées ne prouvent pas la composition
+de l’image ; certains filtres de pupille JWST peuvent manquer dans les en-têtes
+des mosaïques. Le bouton **Aligner les couches**
 conserve la couverture de la mosaïque la plus étendue, sur une grille à la
 résolution de pixel la plus faible des trois bandes. Les zones hors de cette grille
 ne sont pas incluses. Après alignement, choisissez une palette prédéfinie et

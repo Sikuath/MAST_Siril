@@ -1,8 +1,11 @@
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import streamlit as st
+from astropy.io import fits
 
+from core.filtres import filtres_en_tete
 from core.lrvb import align_mosaics, common_mask, preview_rgb, preview_white_level
 from core import siril
 from core.siril import get_data_directory
@@ -16,6 +19,25 @@ from core.palettes import (
     save_palette,
     save_palette_rgb,
 )
+
+
+def format_file_size(size):
+    if size < 1_000:
+        return f"{size} o"
+    if size < 1_000_000:
+        return f"{size / 1_000:.2f} Ko"
+    if size < 1_000_000_000:
+        return f"{size / 1_000_000:.2f} Mo"
+    return f"{size / 1_000_000_000:.2f} Go"
+
+
+@st.cache_data(show_spinner=False)
+def read_mosaic_header(path, size, modified_ns):
+    header = fits.getheader(path)
+    return {
+        key: header.get(key)
+        for key in ("TELESCOP", "INSTRUME", "DETECTOR", "FILTER", "FILTER1", "FILTER2", "PUPIL")
+    }
 
 
 def render():
@@ -48,25 +70,86 @@ def render():
         return
     try:
         mosaics = sorted(path for path in folder.rglob("*_mosaic.fits") if path.is_file())
+        mosaic_stats = {path: path.stat() for path in mosaics}
+        mosaic_labels = {
+            path: f"{path.relative_to(folder)} ({format_file_size(mosaic_stats[path].st_size)})"
+            for path in mosaics
+        }
     except OSError as exc:
-        st.error(f"Impossible de rechercher les mosaïques : {exc}")
+        st.error(f"Impossible de rechercher les mosaïques ou de lire leur taille : {exc}")
         return
     if not mosaics:
         st.info("Aucune mosaïque *_mosaic.fits trouvée dans ce dossier.")
         return
 
-    selected = [
-        st.selectbox(
-            f"Longueur d'onde {channel.lower()}",
-            mosaics,
-            index=None,
-            placeholder="Choisir une mosaïque",
-            format_func=lambda path: str(path.relative_to(folder)),
-            key=f"palette_channel_{channel}",
-            width=600,
+    choices_column, filters_column = st.columns([1, 1.25])
+    with choices_column:
+        selected = [
+            st.selectbox(
+                f"Longueur d'onde {channel.lower()}",
+                mosaics,
+                index=None,
+                placeholder="Choisir une mosaïque",
+                format_func=lambda path: mosaic_labels[path],
+                key=f"palette_channel_{channel}",
+                width="stretch",
+            )
+            for channel in CHANNELS
+        ]
+    with filters_column:
+        st.subheader("Filtres détectés")
+        rows = []
+        unreadable = False
+        for path in mosaics:
+            relative_path = str(path.relative_to(folder))
+            try:
+                stats = mosaic_stats[path]
+                header = read_mosaic_header(str(path), stats.st_size, stats.st_mtime_ns)
+            except (OSError, ValueError) as exc:
+                unreadable = True
+                rows.append({
+                    "Fichier": relative_path,
+                    "Filtre": "En-tête illisible",
+                    "Cibles indicatives": str(exc),
+                })
+                continue
+            telescope = str(header.get("TELESCOP") or "").strip().upper()
+            instrument = str(header.get("INSTRUME") or "").strip().upper()
+            detected = filtres_en_tete(header)
+            if not detected:
+                rows.append({
+                    "Fichier": relative_path,
+                    "Filtre": "Non renseigné",
+                    "Cibles indicatives": "Non identifiées",
+                })
+            for name, targets in detected:
+                label = " / ".join(part for part in (telescope, instrument, name) if part)
+                rows.append({
+                    "Fichier": relative_path,
+                    "Filtre": label,
+                    "Cibles indicatives": (
+                        "Filtre ou instrument non identifié" if targets is None
+                        else ", ".join(targets) if targets
+                        else "Aucune cible renseignée"
+                    ),
+                })
+        if unreadable:
+            st.warning("Certains en-têtes FITS sont illisibles ; consultez le tableau.")
+        st.dataframe(
+            pd.DataFrame(rows),
+            hide_index=True,
+            width="stretch",
+            height=230,
+            column_config={
+                "Fichier": st.column_config.TextColumn(width=125),
+                "Filtre": st.column_config.TextColumn(width=150),
+                "Cibles indicatives": st.column_config.TextColumn(width=160),
+            },
         )
-        for channel in CHANNELS
-    ]
+        st.caption(
+            "Cibles indicatives, pas une preuve de composition chimique. "
+            "Les filtres de pupille JWST peuvent manquer dans les en-têtes des mosaïques."
+        )
     if st.button("Aligner les couches"):
         st.session_state.pop("palette_aligned", None)
         if any(path is None for path in selected):

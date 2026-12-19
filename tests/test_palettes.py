@@ -33,6 +33,98 @@ def make_object_header(object_name="M16", telescope="HST"):
 
 
 class PaletteTests(unittest.TestCase):
+    def test_page_lists_detected_filters_and_unreadable_headers(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            for name, metadata in (
+                ("hst_mosaic.fits", {
+                    "TELESCOP": "HST", "INSTRUME": "WFC3",
+                    "DETECTOR": "UVIS", "FILTER": "F656N",
+                }),
+                ("jwst_mosaic.fits", {
+                    "TELESCOP": "JWST", "INSTRUME": "NIRCAM",
+                    "FILTER": "F150W2", "PUPIL": "F164N",
+                }),
+                ("unknown_mosaic.fits", {"FILTER": "F502N"}),
+                ("missing_mosaic.fits", {}),
+            ):
+                header = make_header()
+                for key, value in metadata.items():
+                    header[key] = value
+                fits.writeto(root / name, np.ones((5, 5), dtype=np.float32), header)
+            (root / "broken_mosaic.fits").write_bytes(b"not fits")
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(len(app.selectbox), 3)
+            rows = app.dataframe[0].value.to_dict("records")
+            self.assertTrue(any(row["Filtre"] == "HST / WFC3 / F656N"
+                                and row["Cibles indicatives"] == "H I : H-alpha" for row in rows))
+            self.assertTrue(any(row["Filtre"] == "JWST / NIRCAM / F164N"
+                                and row["Cibles indicatives"] == "[Fe II]" for row in rows))
+            self.assertTrue(any(row["Filtre"] == "JWST / NIRCAM / F150W2"
+                                and row["Cibles indicatives"] == "Aucune cible renseignée" for row in rows))
+            self.assertTrue(any(row["Filtre"] == "F502N"
+                                and row["Cibles indicatives"] == "Filtre ou instrument non identifié" for row in rows))
+            self.assertTrue(any(row["Filtre"] == "Non renseigné" for row in rows))
+            self.assertTrue(any(row["Filtre"] == "En-tête illisible" for row in rows))
+            self.assertTrue(app.warning)
+
+    def test_detected_filter_updates_when_fits_header_changes(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            source = root / "source_mosaic.fits"
+            header = make_header()
+            header["TELESCOP"] = "HST"
+            header["INSTRUME"] = "WFC3"
+            header["DETECTOR"] = "UVIS"
+            header["FILTER"] = "F656N"
+            fits.writeto(source, np.ones((5, 5), dtype=np.float32), header)
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+                self.assertIn("F656N", app.dataframe[0].value.iloc[0]["Filtre"])
+                fits.setval(source, "FILTER", value="F658N")
+                app.run()
+                self.assertIn("F658N", app.dataframe[0].value.iloc[0]["Filtre"])
+                self.assertEqual(app.dataframe[0].value.iloc[0]["Cibles indicatives"], "[N II]")
+                self.assertFalse(app.exception)
+
+    def test_page_shows_file_sizes_in_each_mosaic_selector(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            nested = root / "nested"
+            nested.mkdir()
+            sizes = {
+                root / "small_mosaic.fits": 500,
+                root / "medium_mosaic.fits": 12_500,
+                nested / "large_mosaic.fits": 2_500_000,
+            }
+            for path, size in sizes.items():
+                with path.open("wb") as file:
+                    file.truncate(size)
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+                for selectbox in app.selectbox:
+                    self.assertEqual(set(selectbox.options), {
+                        "small_mosaic.fits (500 o)",
+                        "medium_mosaic.fits (12.50 Ko)",
+                        "nested/large_mosaic.fits (2.50 Mo)",
+                    })
+                for selectbox, path in zip(app.selectbox, sizes):
+                    selectbox.select(path)
+                app.run()
+                self.assertEqual([selectbox.value for selectbox in app.selectbox], list(sizes))
+                self.assertFalse(app.exception)
+
     def test_presets_have_distinct_coefficients(self):
         seen = set()
         for coefficients in PRESETS.values():
