@@ -21,8 +21,9 @@ et ouvrir l'interface graphique de Siril.
 - Sélection et téléchargement des produits `SCIENCE` FITS des observations
   `IMAGE` de niveau de calibration 2 ou 3. Les fichiers sont classés par score
   de préférence ; les produits JWST adaptés sont présélectionnés.
-- Règles de sélection JWST dans
-  [`telescope/JWST/download_JWST.py`](./telescope/JWST/download_JWST.py).
+- Règles de sélection propres à chaque mission dans
+  [`telescope/JWST/download_JWST.py`](./telescope/JWST/download_JWST.py) et
+  [`telescope/HST/download_HST.py`](./telescope/HST/download_HST.py).
   Les règles des autres missions restent dans
   [`core/dictionary.py`](./core/dictionary.py).
 - Vérification des fichiers FITS téléchargés et organisation par cible, mission
@@ -153,19 +154,30 @@ modifié dans le formulaire. Un produit déjà présent et valide n’est pas
 téléchargé à nouveau.
 
 La recherche et le téléchargement MAST utilisent le code commun à toutes les
-missions. Les critères JWST de choix des produits et les scores des instruments
-et des fichiers sont regroupés dans `telescope/JWST/download_JWST.py` ; les
-critères généraux restent communs. Les paramètres de recherche sont pour
-l'instant identiques pour les différentes missions.
+missions. Les critères de choix des produits et les scores des instruments et
+des fichiers propres à JWST et HST sont regroupés respectivement dans
+`telescope/JWST/download_JWST.py` et `telescope/HST/download_HST.py` ; les
+critères généraux restent communs. Ces modules ne téléchargent pas eux-mêmes
+les fichiers. Les paramètres de recherche sont pour l'instant identiques pour
+les différentes missions.
 
-### Mosaïques JWST
+### Mosaïques
 
-Dans **Mosaïques JWST** (barre latérale), indiquez le dossier contenant les
-images et, si besoin, un dossier de sortie. L’application recherche
-récursivement les fichiers JWST `_i2d.fits` et produit des mosaïques par cible,
+Dans **Mosaïques** (barre latérale), indiquez le dossier contenant les images
+et, si besoin, un dossier de sortie. L’application détecte récursivement les
+fichiers JWST et HST. Si les deux types sont présents, choisissez le télescope
+à traiter ; sinon, le script adapté est lancé automatiquement. Pour traiter
+l’autre télescope, relancez la détection et sélectionnez-le. Par défaut, les
+résultats JWST vont dans `MOSAICS_JWST` et les résultats HST dans `MOSAICS_HST`.
+Avec un dossier de sortie personnalisé, les résultats sont écrits directement
+dans celui-ci.
+
+Les fichiers JWST `_i2d.fits` sont assemblés par cible,
 instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
 l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
-l’historique du script.
+l’historique du script. Pendant le traitement JWST ou HST, un graphique affiche
+chaque seconde l’activité CPU du processus : 100 % correspond à un cœur logique ; une
+utilisation de plusieurs cœurs peut dépasser 100 %. Il ne mesure pas le GPU.
 
 Le script autonome
 [`telescope/JWST/JWST_Mosaic.py`](./telescope/JWST/JWST_Mosaic.py) peut aussi
@@ -175,15 +187,12 @@ Le script autonome
 python telescope/JWST/JWST_Mosaic.py ~/Astro/MAST
 ```
 
-Il écrit les mosaïques dans le sous-dossier `MOSAICS` ; l'option `--output`
+Il écrit les mosaïques dans le sous-dossier `MOSAICS_JWST` ; l'option `--output`
 permet de choisir un autre dossier. Le rapport final est affiché dans le
 terminal, sans créer de fichier de rapport. Le traitement n'est pas lancé
 automatiquement après le téléchargement.
 
-### Mosaïques HST
-
-Dans **Mosaïques HST**, indiquez le dossier contenant les images et, si besoin,
-un dossier de sortie. L’application recherche récursivement les produits HST
+L’application recherche également les produits HST
 `_drc.fits`, `_drz.fits`, `_flc.fits` et `_flt.fits`. Chaque type est traité
 séparément, par cible, instrument, détecteur, filtre et unité. Les mosaïques et
 leurs cartes d’empreinte sont enregistrées dans `MOSAICS_HST` par défaut. Les
@@ -220,7 +229,7 @@ Le préréglage **Hubble (SHO)** reprend les coefficients d’Astro Studio :
 sont pas nécessairement les raies SII, Hα et OIII.
 Le préréglage **Foraxx Pro**, également repris d’Astro Studio, utilise
 `R = 0,6 × longue + 0,4 × moyenne`, `V = 0,4 × moyenne + 0,6 × courte`
-et `B = courte`. Il est identique à **Transitions douces**.
+et `B = courte`. Les préréglages possèdent chacun une combinaison de coefficients distincte.
 Les noms des couches utilisent automatiquement le télescope (`TELESCOP`) et
 l'objet (`OBJECT` ou `TARGNAME`) de la mosaïque de référence, par exemple
 `HST_M16_R.fit`. Ces métadonnées doivent être présentes pour l'export.

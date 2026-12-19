@@ -320,7 +320,7 @@ def main():
     output_folder = (
         Path(args.output).expanduser().resolve()
         if args.output
-        else source_folder / "MOSAICS"
+        else source_folder / "MOSAICS_JWST"
     )
 
     output_folder.mkdir(parents=True, exist_ok=True)

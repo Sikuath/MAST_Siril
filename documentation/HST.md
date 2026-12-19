@@ -16,13 +16,19 @@ individuelles ; vérifiez la sélection avant le téléchargement.
 
 ## Créer des mosaïques
 
-Dans **Mosaïques HST**, indiquez le dossier des images et, au besoin, un dossier
-de sortie. Le traitement recherche récursivement les produits `_drc.fits`,
+Dans **Mosaïques**, indiquez le dossier des images et, au besoin, un dossier
+de sortie. Si des images JWST sont aussi détectées, sélectionnez HST avant de
+lancer le traitement ; sinon, il démarre automatiquement. Le traitement
+recherche récursivement les produits `_drc.fits`,
 `_drz.fits`, `_flc.fits` et `_flt.fits`. Chaque type de produit est assemblé
 séparément, par cible, instrument, détecteur, filtre et unité. Les extensions
 scientifiques `SCI` valides sont lues avec leur WCS ; pour les produits à
 plusieurs détecteurs, les extensions sont incluses individuellement. Les
 mosaïques et cartes d’empreinte sont enregistrées par défaut dans `MOSAICS_HST`.
+Un dossier de sortie personnalisé reçoit directement les résultats.
+Pendant le traitement, un graphique affiche l’activité CPU du processus HST :
+100 % correspond à un cœur logique ; plusieurs cœurs peuvent dépasser 100 %.
+Le GPU n’est pas mesuré.
 
 Les produits `_drc` et `_drz` sont déjà corrigés et combinés ; `_flc` et `_flt`
 sont des expositions calibrées individuelles. Les deux familles ne sont jamais

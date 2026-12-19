@@ -91,6 +91,52 @@ class JWSTRulesTests(unittest.TestCase):
                 }, observation)
                 self.assertIsNone(prepared)
 
+    def test_hst_rules_preserve_filtering_and_scores(self):
+        observation = {
+            "obs_collection": "HST",
+            "dataproduct_type": "IMAGE",
+            "calib_level": 2,
+            "instrument_name": "ACS/WFC",
+        }
+        for suffix, quality, preference in (
+            ("_drc.fits", 100, 100),
+            ("_drz.fits", 95, 95),
+            ("_drw.fits", 90, 0),
+            ("_flc.fits", 70, 85),
+            ("_flt.fits", 65, 80),
+            ("_drc.fits.gz", 50, 100),
+        ):
+            with self.subTest(suffix=suffix):
+                filename = f"hst_observation{suffix}"
+                product = prepare_science_image_product({
+                    "productType": "SCIENCE", "productFilename": filename,
+                }, observation)
+                self.assertIsNotNone(product)
+                self.assertEqual(product_quality_score(product), quality)
+                self.assertEqual(product_type_score("HST", filename), preference)
+        self.assertEqual(instrument_score("HST", "ACS/WFC"), 100)
+        self.assertEqual(instrument_score("HST", "WFC3/IR"), 85)
+        for changes in ({"productType": "CALIBRATION"}, {"description": "grism"}):
+            product = {
+                "productType": "SCIENCE",
+                "productFilename": "hst_observation_drc.fits",
+                **changes,
+            }
+            self.assertIsNone(prepare_science_image_product(product, observation))
+
+    def test_shared_pipeline_delegates_hst_rules(self):
+        product = {
+            "obs_collection": "HST",
+            "dataproduct_type": "IMAGE",
+            "productType": "SCIENCE",
+            "productFilename": "HST_image_DRC.FITS",
+        }
+        with patch("telescope.HST.download_HST.is_imaging_product", return_value=True) as imaging:
+            with patch("telescope.HST.download_HST.product_quality_score", return_value=42) as quality:
+                self.assertEqual(product_quality_score(product), 42)
+        imaging.assert_called_once_with("hst_image_drc.fits")
+        quality.assert_called_once_with("hst_image_drc.fits")
+
     def test_selected_jwst_file_uses_shared_verified_download(self):
         header = b"SIMPLE  =".ljust(80) + b"END".ljust(80)
         fits_data = header.ljust(2880, b" ")

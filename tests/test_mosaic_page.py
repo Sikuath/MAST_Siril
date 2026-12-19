@@ -1,11 +1,14 @@
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import psutil
 from streamlit.testing.v1 import AppTest
 
 
@@ -37,7 +40,7 @@ class MosaicPageTests(unittest.TestCase):
             self.assertIn("Images ignorées  : 1", final_report)
             self.assertIn(str(invalid_file), final_report)
             self.assertIn("Raison :", final_report)
-            self.assertFalse((source / "MOSAICS" / "rapport.txt").exists())
+            self.assertFalse((source / "MOSAICS_JWST" / "rapport.txt").exists())
 
     def test_invalid_source_is_reported_without_starting_script(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
@@ -60,12 +63,16 @@ class MosaicPageTests(unittest.TestCase):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
         app = AppTest.from_file(str(page)).run()
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            nested = Path(source) / "nested"
+            nested.mkdir()
+            (nested / "image_I2D.FITS").touch()
             app.text_input[0].set_value(source)
             app.text_input[1].set_value(output)
             process = type(
                 "Process",
                 (),
                 {
+                    "pid": os.getpid(),
                     "stdout": StringIO(
                         "Recherche des images JWST...\n"
                         + "".join(f"Ligne {index}\n" for index in range(65))
@@ -112,6 +119,182 @@ class MosaicPageTests(unittest.TestCase):
             self.assertIn("Ligne 64", terminal)
             self.assertEqual(app.progress[0].value, 100)
             self.assertFalse(app.exception)
+
+    def test_empty_folder_reports_no_supported_images(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        app = AppTest.from_file(str(page)).run()
+        with tempfile.TemporaryDirectory() as source:
+            (Path(source) / "image_cal.fits").touch()
+            app.text_input[0].set_value(source)
+            with patch("subprocess.Popen") as run:
+                app.button[0].click().run()
+            run.assert_not_called()
+            self.assertTrue(any("Aucune image JWST ou HST" in e.value for e in app.error))
+            self.assertFalse(app.exception)
+
+    def test_mixed_folder_requires_choice_and_runs_only_selected_script(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            (Path(source) / "image_i2d.fits").touch()
+            (Path(source) / "image_drc.fits").touch()
+            for telescope in ("JWST", "HST"):
+                with self.subTest(telescope=telescope):
+                    app = AppTest.from_file(str(page)).run()
+                    app.text_input[0].set_value(source)
+                    app.text_input[1].set_value(output)
+                    process = type("Process", (), {
+                        "pid": os.getpid(),
+                        "stdout": StringIO("MOSAIC_PROGRESS:SCAN:1:1\n"),
+                        "wait": lambda self: 0,
+                        "__enter__": lambda self: self,
+                        "__exit__": lambda self, *args: None,
+                    })()
+                    with patch("subprocess.Popen", return_value=process) as run:
+                        app.button[0].click().run()
+                        run.assert_not_called()
+                        self.assertEqual(app.radio[0].options, ["JWST", "HST"])
+                        self.assertIsNone(app.radio[0].value)
+                        app.button[1].click().run()
+                        run.assert_not_called()
+                        self.assertTrue(app.warning)
+                        app.radio[0].set_value(telescope).run()
+                        app.button[1].click().run()
+                    run.assert_called_once()
+                    command = run.call_args.args[0]
+                    self.assertEqual(Path(command[2]).name, f"{telescope}_Mosaic.py")
+                    self.assertEqual(command[4:], ["--output", str(Path(output))])
+                    self.assertTrue(app.success)
+                    self.assertFalse(app.exception)
+
+    def test_mixed_real_fits_create_only_selected_mosaic(self):
+        import numpy as np
+        from astropy.io import fits
+        from astropy.wcs import WCS
+        from tests.test_hst_mosaic import write_hst_image
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        app = AppTest.from_file(str(page)).run()
+        with tempfile.TemporaryDirectory() as source:
+            folder = Path(source)
+            write_hst_image(folder / "image_flt.fits")
+            wcs = WCS(naxis=2)
+            wcs.wcs.crpix = [2, 2]
+            wcs.wcs.crval = [10, 20]
+            wcs.wcs.cdelt = [-0.0001, 0.0001]
+            wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+            primary = fits.PrimaryHDU(header=fits.Header({
+                "TARGNAME": "NGC 1234", "INSTRUME": "NIRCAM",
+                "FILTER": "F200W", "EXP_TYPE": "NRC_IMAGE",
+                "TELESCOP": "JWST", "BUNIT": "MJy/sr",
+            }))
+            science = fits.ImageHDU(
+                np.ones((4, 4), dtype=np.float32), header=wcs.to_header(), name="SCI"
+            )
+            fits.HDUList([primary, science]).writeto(folder / "image_i2d.fits")
+            app.text_input[0].set_value(source)
+            app.button[0].click().run()
+            app.radio[0].set_value("HST").run()
+            app.button[1].click().run(timeout=60)
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertTrue(app.success)
+            self.assertEqual(app.session_state["mosaic_output_dir"], str(folder / "MOSAICS_HST"))
+            self.assertFalse((folder / "MOSAICS_JWST").exists())
+
+            app.button[0].click().run(timeout=60)
+            app.radio[0].set_value("JWST").run()
+            app.button[1].click().run(timeout=60)
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertTrue(app.success)
+            self.assertEqual(app.session_state["mosaic_output_dir"], str(folder / "MOSAICS_JWST"))
+            for telescope, directory in (("JWST", "MOSAICS_JWST"), ("HST", "MOSAICS_HST")):
+                mosaics = list((folder / directory).glob("*_mosaic.fits"))
+                self.assertEqual(len(mosaics), 1)
+                with fits.open(mosaics[0]) as hdul:
+                    self.assertEqual(hdul[0].header["TELESCOP"], telescope)
+
+    def test_choice_is_invalidated_when_source_or_files_change(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        app = AppTest.from_file(str(page)).run()
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as other:
+            jwst = Path(source) / "image_i2d.fits"
+            jwst.touch()
+            (Path(source) / "image_drc.fits").touch()
+            app.text_input[0].set_value(source)
+            app.button[0].click().run()
+            app.radio[0].set_value("JWST").run()
+            jwst.unlink()
+            with patch("subprocess.Popen") as run:
+                app.button[1].click().run()
+                run.assert_not_called()
+            self.assertTrue(any("Aucune image JWST" in e.value for e in app.error))
+
+            app.text_input[0].set_value(other).run()
+            self.assertFalse(app.radio)
+            with patch("subprocess.Popen") as run:
+                app.button[0].click().run()
+                run.assert_not_called()
+            self.assertTrue(any("Aucune image JWST ou HST" in e.value for e in app.error))
+
+    def test_cpu_chart_updates_while_script_is_silent(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        for telescope, filename in (("JWST", "image_i2d.fits"), ("HST", "image_drc.fits")):
+            with self.subTest(telescope=telescope), tempfile.TemporaryDirectory() as source:
+                app = AppTest.from_file(str(page)).run()
+                (Path(source) / filename).touch()
+                app.text_input[0].set_value(source)
+
+                def slow_output():
+                    time.sleep(1.2)
+                    yield "Traitement terminé\n"
+
+                process = type("Process", (), {
+                    "pid": 12345,
+                    "stdout": slow_output(),
+                    "wait": lambda self: 0,
+                    "__enter__": lambda self: self,
+                    "__exit__": lambda self, *args: None,
+                })()
+                monitor = Mock()
+                monitor.cpu_percent.side_effect = [0.0, 137.5]
+                with patch("subprocess.Popen", return_value=process), patch(
+                    "psutil.Process", return_value=monitor
+                ) as get_process:
+                    app.button[0].click().run(timeout=10)
+                get_process.assert_called_once_with(12345)
+                self.assertGreaterEqual(monitor.cpu_percent.call_count, 2)
+                chart = next(item.value for item in app.markdown if "mosaic-cpu-monitor" in item.value)
+                self.assertIn(f"Activité CPU — {telescope}", chart)
+                self.assertIn(f"Processus {telescope}", chart)
+                self.assertIn("137.5 %", chart)
+                self.assertIn("100 % = un cœur logique", chart)
+                self.assertIn("mosaic-cpu-chart", chart)
+                self.assertIn("Terminé", chart)
+                self.assertFalse(app.exception)
+                self.assertTrue(app.success)
+
+    def test_cpu_monitor_failure_does_not_stop_processing(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        for telescope, filename in (("JWST", "image_i2d.fits"), ("HST", "image_drc.fits")):
+            with self.subTest(telescope=telescope), tempfile.TemporaryDirectory() as source:
+                app = AppTest.from_file(str(page)).run()
+                (Path(source) / filename).touch()
+                app.text_input[0].set_value(source)
+                process = type("Process", (), {
+                    "pid": 12345,
+                    "stdout": StringIO("Traitement terminé\n"),
+                    "wait": lambda self: 0,
+                    "__enter__": lambda self: self,
+                    "__exit__": lambda self, *args: None,
+                })()
+                with patch("subprocess.Popen", return_value=process), patch(
+                    "psutil.Process", side_effect=psutil.AccessDenied(pid=12345)
+                ):
+                    app.button[0].click().run()
+                self.assertTrue(any("Mesure CPU indisponible" in item.value for item in app.warning))
+                self.assertTrue(app.success)
+                self.assertFalse(app.exception)
 
 
 if __name__ == "__main__":

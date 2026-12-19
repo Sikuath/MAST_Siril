@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -74,15 +75,17 @@ class HSTMosaicTests(unittest.TestCase):
                     self.assertEqual(hdul[0].data.ndim, 2)
 
     def test_page_launches_hst_script_with_custom_output(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques_hst.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
         app = AppTest.from_file(str(page)).run()
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            (Path(source) / "image_FLC.FITS.GZ").touch()
             app.text_input[0].set_value(source)
             app.text_input[1].set_value(output)
             process = type(
                 "Process",
                 (),
                 {
+                    "pid": os.getpid(),
                     "stdout": StringIO(
                         "Recherche des images HST...\n"
                         "MOSAIC_PROGRESS:SCAN:1:1\n"
@@ -108,8 +111,9 @@ class HSTMosaicTests(unittest.TestCase):
             self.assertEqual(command[3], str(Path(source).resolve()))
             self.assertEqual(command[4:], ["--output", str(Path(output).resolve())])
             self.assertTrue(
-                any("Traitement des mosaïques HST terminé" in item.value for item in app.success)
+                any("Traitement des mosaïques terminé" in item.value for item in app.success)
             )
+            self.assertTrue(any("Activité CPU — HST" in item.value for item in app.markdown))
             self.assertFalse(app.exception)
 
 

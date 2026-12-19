@@ -1,44 +1,8 @@
+from telescope.HST import download_HST
 from telescope.JWST import download_JWST
 
 
-HST_INSTRUMENTS = {
-    "ACS": {
-        "priority": 1,
-        "detectors": {
-            "WFC": 100,   # Grand champ visible : choix principal
-            "HRC": 65,    # Haute résolution, champ réduit
-            "SBC": 50,    # Imagerie UV spécialisée
-        },
-    },
-    "WFC3": {
-        "priority": 2,
-        "detectors": {
-            "UVIS": 100,  # UV et visible : excellent choix
-            "IR": 80,     # Infrarouge
-        },
-    },
-    "WFPC2": {
-        "priority": 3,
-        "detectors": {
-            "WF": 90,     # Grand champ
-            "PC": 70,     # Haute résolution, champ réduit
-        },
-    },
-    "NICMOS": {
-        "priority": 4,
-        "detectors": {
-            "NIC1": 60,
-            "NIC2": 70,
-            "NIC3": 80,
-        },
-    },
-    "FOC": {
-        "priority": 5,
-        "detectors": {
-            "FOC": 50,
-        },
-    },
-}
+HST_INSTRUMENTS = download_HST.INSTRUMENTS
 
 TELESCOPE_INSTRUMENTS = {
     "JWST": download_JWST.INSTRUMENTS,
@@ -101,12 +65,7 @@ FILE_TYPE_SCORES = {
         ("coadd", 95),
         ("calibrated", 80),
     ),
-    "HST": (
-        ("_drc.fits", 100),
-        ("_drz.fits", 95),
-        ("_flc.fits", 85),
-        ("_flt.fits", 80),
-    ),
+    "HST": download_HST.FILE_TYPE_SCORES,
     "Euclid": (
         ("le3", 100),
         ("mosaic", 95),
@@ -336,20 +295,7 @@ def is_imaging_product(product):
     # --------------------------------------------------
 
     if mission == "HST":
-
-        # Images Hubble calibrées ou combinées, pas les fichiers de calibration.
-        valid_suffixes = (
-            "_drz.fits",
-            "_drc.fits",
-            "_drw.fits",
-            "_flt.fits",
-            "_flc.fits",
-        )
-
-        uncompressed_filename = (
-            filename[:-3] if filename.endswith(".gz") else filename
-        )
-        return uncompressed_filename.endswith(valid_suffixes)
+        return download_HST.is_imaging_product(filename)
 
     elif mission == "JWST":
         return download_JWST.is_imaging_product(filename, dataproduct_type)
@@ -452,16 +398,7 @@ def product_quality_score(product):
 
     # Hubble
     elif mission == "HST":
-        if filename.endswith("_drc.fits"):
-            return 100
-        if filename.endswith("_drz.fits"):
-            return 95
-        if filename.endswith("_drw.fits"):
-            return 90
-        if filename.endswith("_flc.fits"):
-            return 70
-        if filename.endswith("_flt.fits"):
-            return 65
+        return download_HST.product_quality_score(filename)
 
     # Roman
     elif mission == "Roman":

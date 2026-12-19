@@ -22,11 +22,16 @@ https://archive.stsci.edu/missions-and-data/jwst
 
 ## Créer des mosaïques et des palettes
 
-- Dans **Mosaïques JWST**, indiquez le dossier des images et, au besoin, un
-  dossier de sortie. L’application recherche récursivement les fichiers
+- Dans **Mosaïques**, indiquez le dossier des images et, au besoin, un
+  dossier de sortie. Si des images HST sont aussi détectées, sélectionnez JWST
+  avant de lancer le traitement ; sinon, il démarre automatiquement.
+  L’application recherche récursivement les fichiers
   `_i2d.fits` valides et les assemble par cible, instrument, filtre, mode et
   unité. Les modes spectroscopiques sont ignorés. Par défaut, les mosaïques et
-  leurs cartes d’empreinte sont enregistrées dans `MOSAICS`.
+  leurs cartes d’empreinte sont enregistrées dans `MOSAICS_JWST`. Un dossier de
+  sortie personnalisé reçoit directement les résultats. Pendant le traitement,
+  un graphique affiche l’activité CPU du processus JWST : 100 % correspond à
+  un cœur logique ; plusieurs cœurs peuvent dépasser 100 %. Le GPU n’est pas mesuré.
 - Dans **Recomposition et palettes**, sélectionnez trois mosaïques dans l’ordre
   des longueurs d’onde courte, moyenne et longue, alignez-les puis enregistrez
   les couches FITS. Les palettes produisent une image en fausses couleurs.

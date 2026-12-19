@@ -71,8 +71,7 @@ class ConfigurationTests(unittest.TestCase):
 
                 for page, label in [
                     ("ui/pages/recherche.py", "Dossier de téléchargement"),
-                    ("ui/pages/mosaiques.py", "Dossier contenant les images JWST"),
-                    ("ui/pages/mosaiques_hst.py", "Dossier contenant les images HST"),
+                    ("ui/pages/mosaiques.py", "Dossier contenant les images"),
                     ("ui/pages/palettes_jwst.py", "Dossier des mosaïques"),
                 ]:
                     app.switch_page(page).run()
@@ -97,7 +96,6 @@ class ConfigurationTests(unittest.TestCase):
                 for page in (
                     "recherche.py",
                     "mosaiques.py",
-                    "mosaiques_hst.py",
                     "palettes_jwst.py",
                 ):
                     app = AppTest.from_file(str(root / "ui/pages" / page)).run()

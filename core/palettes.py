@@ -12,12 +12,12 @@ from core import siril
 CHANNELS = ("Courte", "Moyenne", "Longue")
 COEFFICIENT_LABELS = ("R : longue", "R : moyenne", "V : moyenne", "V : courte", "B : courte")
 PRESETS = {
-    "Équilibrée": (0.8, 0.2, 0.7, 0.3, 1.0),
+    "Équilibrée": (0.7, 0.3, 0.6, 0.4, 1.0),
     "Courtes renforcées": (0.0, 0.15, 0.3, 0.7, 1.0),
     "Courtes douces": (0.0, 0.1, 0.6, 0.4, 1.0),
     "Moyennes renforcées": (0.2, 0.8, 0.8, 0.2, 0.8),
     "Courtes dominantes": (0.0, 0.1, 0.0, 1.0, 1.0),
-    "Transitions douces": (0.6, 0.4, 0.4, 0.6, 1.0),
+    "Transitions douces": (0.5, 0.5, 0.5, 0.5, 1.0),
     "Or et bleu": (1.0, 0.0, 0.5, 0.5, 1.0),
     "Cyan et orange": (0.9, 0.1, 0.3, 0.7, 1.0),
     "Hubble (SHO)": (0.8, 0.2, 0.7, 0.3, 1.0),
@@ -63,7 +63,17 @@ def _validate_palettes(data):
     for name, coefficients in data.items():
         if not isinstance(name, str) or not name.strip() or name in PRESETS:
             raise ValueError("Nom de palette personnelle invalide ou réservé.")
-        result[name] = validate_coefficients(coefficients)
+        coefficients = validate_coefficients(coefficients)
+        duplicate = next(
+            (existing_name for existing_name, existing in result.items()
+             if existing == coefficients),
+            None,
+        )
+        if duplicate is not None:
+            raise ValueError(
+                f"Cette combinaison de coefficients existe déjà dans la palette « {duplicate} »."
+            )
+        result[name] = coefficients
     return result
 
 
@@ -109,6 +119,18 @@ def save_palette(name, coefficients):
         palettes, _ = _palettes_from_config(config)
         if name in palettes:
             raise ValueError("Une palette personnelle porte déjà ce nom.")
+        duplicate = next(
+            (
+                existing_name
+                for existing_name, existing in palettes.items()
+                if existing == coefficients
+            ),
+            None,
+        )
+        if duplicate is not None:
+            raise ValueError(
+                f"Cette combinaison de coefficients existe déjà dans la palette « {duplicate} »."
+            )
         palettes[name] = coefficients
         config["personal_palettes"] = palettes
         siril._write_config(config)

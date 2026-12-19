@@ -33,6 +33,12 @@ def make_object_header(object_name="M16", telescope="HST"):
 
 
 class PaletteTests(unittest.TestCase):
+    def test_presets_have_distinct_coefficients(self):
+        seen = set()
+        for coefficients in PRESETS.values():
+            self.assertNotIn(coefficients, seen)
+            seen.add(coefficients)
+
     def test_composition_mixes_without_normalization_and_masks_invalid_pixels(self):
         short = np.array([[10, 4, np.nan]], dtype=np.float32)
         middle = np.array([[4, -10, 2]], dtype=np.float32)
@@ -74,6 +80,8 @@ class PaletteTests(unittest.TestCase):
                 config = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual(config["other"], "conservé")
                 self.assertEqual(config["personal_palettes"]["Ma palette"], list(PRESETS["Or et bleu"]))
+                with self.assertRaisesRegex(ValueError, "existe déjà"):
+                    save_palette("Copie", PRESETS["Or et bleu"])
                 for name in ("Ma palette", "Équilibrée", "  "):
                     with self.assertRaises(ValueError):
                         save_palette(name, PRESETS["Équilibrée"])
@@ -166,7 +174,7 @@ class PaletteTests(unittest.TestCase):
                     self.assertEqual(hdul[0].header["TELESCOP"], "HST")
                     self.assertIn(f"Channel {channel}", str(hdul[0].header["HISTORY"]))
                     self.assertIn("0_mosaic.fits", str(hdul[0].header["HISTORY"]))
-                    self.assertIn("0.8 0.2 0.7 0.3 1", str(hdul[0].header["HISTORY"]))
+                    self.assertIn("0.7 0.3 0.6 0.4 1", str(hdul[0].header["HISTORY"]))
             with self.assertRaises(OSError):
                 save_palette_rgb(folder, rgb, header, paths, PRESETS["Équilibrée"], "test")
 
@@ -288,7 +296,7 @@ class PaletteTests(unittest.TestCase):
                     with fits.open(output_folder / "HST_M16_L.fit") as hdul:
                         np.testing.assert_allclose(hdul[0].data, values[index])
                         self.assertIn(f"{index}_mosaic.fits", str(hdul[0].header["HISTORY"]))
-                    for color, expected in zip("RVB", [3, 0, 2]):
+                    for color, expected in zip("RVB", [2.5, 0.2, 2]):
                         with fits.open(output_folder / f"HST_M16_{color}.fit") as hdul:
                             np.testing.assert_allclose(hdul[0].data, expected)
 

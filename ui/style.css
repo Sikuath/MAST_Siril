@@ -219,6 +219,52 @@ small {
     font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
 
+.mosaic-cpu-monitor {
+    max-width: 430px;
+    margin: 0.6rem 0 1rem;
+    padding: 0.8rem 1rem;
+    background: rgba(3, 10, 23, 0.88);
+    border: 1px solid rgba(118, 169, 255, 0.4);
+    border-radius: 12px;
+}
+
+.mosaic-cpu-heading {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    color: #c3ccdd;
+    font-size: 0.85rem;
+}
+
+.mosaic-cpu-value {
+    margin-top: 0.3rem;
+    color: #8fffae;
+    font-size: 1.25rem;
+    font-weight: 650;
+}
+
+.mosaic-cpu-chart {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 48px;
+    margin: 0.4rem 0;
+    border-bottom: 1px solid rgba(143, 255, 174, 0.3);
+}
+
+.mosaic-cpu-chart span {
+    flex: 1 1 0;
+    max-width: 12px;
+    background: linear-gradient(to top, #3f97ff, #8fffae);
+    border-radius: 2px 2px 0 0;
+    transition: height 200ms ease;
+}
+
+.mosaic-cpu-caption {
+    color: #c3ccdd;
+    font-size: 0.75rem;
+}
+
 .mosaic-terminal {
     display: flex;
     flex-direction: column-reverse;
