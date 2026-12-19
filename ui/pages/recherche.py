@@ -313,7 +313,7 @@ def render():
     st.caption("Exploration MAST et traitement Siril")
     st.markdown(
         "Recherchez des observations spatiales, choisissez les produits FITS, "
-        "téléchargez-les pour en faire des mosaïques et lancer Siril 1.4.5 pour les traiter."
+        "téléchargez-les pour en faire des mosaïques et lancer Siril pour les traiter."
     )
     try:
         default_directory = get_data_directory()

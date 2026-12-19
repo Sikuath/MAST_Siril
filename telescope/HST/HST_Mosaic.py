@@ -11,6 +11,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from reproject import reproject_interp
 from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from scipy.ndimage import distance_transform_edt
 
 
 HST_SUFFIXES = ("_drc.fits", "_drz.fits", "_flc.fits", "_flt.fits")
@@ -88,6 +89,26 @@ def load_hst_images(filename):
                     errors.append("Image vide ou valeurs invalides")
                     continue
 
+                version = hdu.header.get("EXTVER", 1)
+                weight_hdus = [
+                    item for item in hdul
+                    if item.name.upper() == "WHT"
+                    and item.header.get("EXTVER", 1) == version
+                ]
+                if len(weight_hdus) > 1:
+                    errors.append(f"Plusieurs extensions WHT pour SCI {version}")
+                    continue
+                valid = np.isfinite(data)
+                if weight_hdus:
+                    weight_data = weight_hdus[0].data
+                    if weight_data is None or weight_data.shape != data.shape:
+                        errors.append(f"Extension WHT incompatible avec SCI {version}")
+                        continue
+                    valid &= np.isfinite(weight_data) & (weight_data > 0)
+                    if not np.any(valid):
+                        errors.append(f"Aucun pixel valide dans WHT pour SCI {version}")
+                        continue
+
                 metadata = {
                     "target": get_header_value(primary, hdu.header, "TARGNAME"),
                     "instrument": get_header_value(primary, hdu.header, "INSTRUME"),
@@ -98,7 +119,8 @@ def load_hst_images(filename):
                 }
                 images.append(
                     {
-                        "data": data.astype(np.float32),
+                        "data": np.where(valid, data, np.nan).astype(np.float32),
+                        "has_weight_map": bool(weight_hdus),
                         "wcs": wcs,
                         "metadata": metadata,
                         "filename": filename,
@@ -138,9 +160,25 @@ def discover_images(folder):
                 )
                 groups[key].append(image)
             print(f"-> {len(images)} image(s)", flush=True)
+            for image in images:
+                if not image["has_weight_map"]:
+                    print(
+                        f"  AVERTISSEMENT : {filename.name} sans carte WHT ; "
+                        "seuls les pixels non finis et les bords sont pris en compte.",
+                        flush=True,
+                    )
         ignored.extend((filename, error) for error in errors)
         print(f"MOSAIC_PROGRESS:SCAN:{index}:{len(files)}", flush=True)
     return groups, ignored
+
+
+def edge_weights(data):
+    valid = np.isfinite(data)
+    distance = distance_transform_edt(
+        np.pad(valid, 1, constant_values=False)
+    )[1:-1, 1:-1]
+    width = max(1, min(256, round(min(data.shape) * 0.05)))
+    return np.minimum(distance / width, 1).astype(np.float32)
 
 
 def create_mosaic(images, metadata, output_folder):
@@ -163,6 +201,7 @@ def create_mosaic(images, metadata, output_folder):
             inputs,
             wcs_out,
             shape_out=shape_out,
+            input_weights=[edge_weights(image["data"]) for image in images],
             reproject_function=reproject_interp,
             combine_function="mean",
         )
@@ -190,11 +229,15 @@ def create_mosaic(images, metadata, output_folder):
         header["PRODTYPE"] = product_type
         header["NCOMBINE"] = len(images)
         header.add_history("Mosaic generated automatically by MAST_Siril.")
+        header.add_history("HST edges weighted by distance to invalid pixels.")
 
         fits.PrimaryHDU(data=mosaic.astype(np.float32), header=header).writeto(
             output_file, overwrite=True
         )
-        fits.PrimaryHDU(data=footprint.astype(np.float32), header=header).writeto(
+        footprint_header = header.copy()
+        footprint_header["BUNIT"] = "1"
+        footprint_header.add_history("Footprint is the sum of reprojected edge weights.")
+        fits.PrimaryHDU(data=footprint.astype(np.float32), header=footprint_header).writeto(
             footprint_file, overwrite=True
         )
         print(f"Mosaïque créée : {output_file.name}")

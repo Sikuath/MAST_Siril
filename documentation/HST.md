@@ -72,6 +72,17 @@ Pendant le traitement, un graphique affiche l’activité CPU du processus HST :
 100 % correspond à un cœur logique ; plusieurs cœurs peuvent dépasser 100 %.
 Le GPU n’est pas mesuré.
 
+Lors de l'assemblage, les pixels proches des bords des zones valides ont un
+poids progressivement réduit sur 5 % du plus petit côté de l'image, avec un
+maximum de 256 pixels. Les extensions `WHT` correspondantes servent à exclure
+les pixels de poids nul ou invalide ; leurs autres valeurs ne sont pas utilisées
+comme poids photométriques. Sans `WHT`, un avertissement est affiché et seuls
+les pixels non finis sont exclus : les zéros restent des données valides.
+La carte `footprint` contient désormais la somme des poids de bord reprojetés,
+et non un nombre d'images. Là où une seule image contribue, son intensité reste
+inchangée. Cette atténuation ne corrige ni un mauvais alignement ni les écarts
+de fond et ne garantit pas la disparition de tous les raccords.
+
 Les produits `_drc` et `_drz` sont déjà corrigés et peuvent être combinés ;
 `_flc` et `_flt` sont des expositions calibrées individuelles. Les deux familles
 ne sont jamais mélangées dans une même mosaïque. Vérifiez les unités et les

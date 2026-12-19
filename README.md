@@ -197,7 +197,11 @@ L’application recherche également les produits HST
 séparément, par cible, instrument, détecteur, filtre et unité. Les mosaïques et
 leurs cartes d’empreinte sont enregistrées dans `MOSAICS_HST` par défaut. Les
 produits à plusieurs extensions scientifiques utilisent chaque extension `SCI`
-valide avec son WCS.
+valide avec son WCS. Le poids des bords des zones valides est progressivement
+réduit dans les recouvrements ; les cartes `WHT` disponibles servent à masquer
+les pixels invalides. Sans carte `WHT`, les valeurs nulles restent valides et
+un avertissement est affiché. La carte d'empreinte HST contient la somme des
+poids de bord reprojetés. Ce traitement ne corrige ni l'alignement ni le fond.
 
 Le script autonome
 [`telescope/HST/HST_Mosaic.py`](./telescope/HST/HST_Mosaic.py) peut aussi être
