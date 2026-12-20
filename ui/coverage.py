@@ -3,7 +3,12 @@ import pandas as pd
 import streamlit as st
 from shapely.errors import GEOSException
 
-from core.coverage import calculate_coverage, coverage_group, suggest_mosaic_observations
+from core.coverage import (
+    calculate_coverage,
+    coverage_group,
+    matching_candidate_ids,
+    suggest_mosaic_observations,
+)
 from core.mast import get_obsid
 
 
@@ -189,7 +194,15 @@ def render_observation_coverage(observations, candidates=()):
                 st.caption(
                     "Observations candidates du même groupe (filtres, mission, "
                     "instrument et cible), classées par gain estimé. La colonne "
-                    "Télécharger reste synchronisée avec le tableau principal."
+                    "Télécharger reste synchronisée avec le tableau principal. "
+                    "Cocher une candidate sélectionne aussi deux candidates de "
+                    "filtres différents déjà sélectionnés, avec un recouvrement "
+                    "d'au moins 90 % dans les deux sens. Si deux candidates "
+                    "compatibles manquent, la sélection est refusée. Décocher une "
+                    "candidate barre les candidates retirées avec elle ; elles restent "
+                    "visibles et peuvent être recochées. Le dernier groupe sélectionné "
+                    "apparaît en gris. La réinitialisation décoche les candidates et "
+                    "efface leurs marques."
                 )
                 try:
                     suggestions, candidate_errors = suggest_mosaic_observations(
@@ -202,6 +215,16 @@ def render_observation_coverage(observations, candidates=()):
                         str(get_obsid(observation))
                         for observation in observations
                     }
+                    last_selected_ids = set(
+                        st.session_state.get("mosaic_last_selected_candidate_ids", [])
+                    ) & selected_ids
+                    st.session_state["mosaic_last_selected_candidate_ids"] = sorted(
+                        last_selected_ids
+                    )
+                    rejected_ids = set(
+                        st.session_state.get("mosaic_rejected_candidate_ids", [])
+                    ) - selected_ids
+                    st.session_state["mosaic_rejected_candidate_ids"] = sorted(rejected_ids)
                     proposal_history = st.session_state.setdefault(
                         "mosaic_proposal_history", {}
                     )
@@ -210,11 +233,12 @@ def render_observation_coverage(observations, candidates=()):
                         for item in suggestions
                     }
                     proposal_history.update(suggestion_by_id)
+                    reset_ids = set(st.session_state.get("mosaic_reset_candidate_ids", []))
                     proposal_by_id = {
                         **suggestion_by_id,
                         **{
                             obsid: proposal_history[obsid]
-                            for obsid in selected_ids & proposal_history.keys()
+                            for obsid in (selected_ids | rejected_ids | reset_ids) & proposal_history.keys()
                             if obsid not in suggestion_by_id
                         },
                     }
@@ -227,6 +251,32 @@ def render_observation_coverage(observations, candidates=()):
                         ),
                     )
                     if proposal_items:
+                        if st.button("Réinitialiser les candidates", key="reset_mosaic_candidates"):
+                            proposal_ids = set(proposal_by_id)
+                            removed_ids = selected_ids & proposal_ids
+                            st.session_state["selected_observation_ids"] = [
+                                str(get_obsid(observation))
+                                for observation in observations
+                                if str(get_obsid(observation)) not in removed_ids
+                            ]
+                            st.session_state["mosaic_reset_candidate_ids"] = sorted(
+                                reset_ids | removed_ids | rejected_ids
+                            )
+                            st.session_state["mosaic_rejected_candidate_ids"] = []
+                            st.session_state["mosaic_last_selected_candidate_ids"] = []
+                            st.session_state["mosaic_linked_candidate_groups"] = []
+                            st.session_state["mosaic_extension_ids"] = sorted(
+                                set(st.session_state.get("mosaic_extension_ids", []))
+                                - removed_ids
+                            )
+                            st.session_state.pop("mosaic_candidate_error", None)
+                            st.session_state["mosaic_suggestions_revision"] = (
+                                st.session_state.get("mosaic_suggestions_revision", 0) + 1
+                            )
+                            st.rerun()
+                        candidate_error = st.session_state.pop("mosaic_candidate_error", None)
+                        if candidate_error:
+                            st.warning(candidate_error)
                         suggestion_rows = pd.DataFrame([{
                             "Télécharger": (
                                 str(get_obsid(item["observation"])) in selected_ids
@@ -239,12 +289,40 @@ def render_observation_coverage(observations, candidates=()):
                             "Extension (%)": round(item["extension_percent"], 4),
                             "Recouvrement (%)": round(item["overlap_percent"], 4),
                         } for item in proposal_items])
+                        displayed_suggestions = suggestion_rows
+                        rejected_rows = suggestion_rows.index[
+                            suggestion_rows["Observation"].isin(rejected_ids)
+                        ]
+                        last_selected_rows = suggestion_rows.index[
+                            suggestion_rows["Observation"].isin(last_selected_ids)
+                        ]
+                        if len(rejected_rows):
+                            # Le tableau canvas ne prend pas en charge le texte barré CSS.
+                            displayed_suggestions = suggestion_rows.style.format(
+                                lambda value: "".join(f"{char}\u0336" for char in str(value)),
+                                subset=(rejected_rows, suggestion_rows.columns.drop("Télécharger")),
+                                precision=4,
+                            )
+                        if len(last_selected_rows):
+                            if displayed_suggestions is suggestion_rows:
+                                displayed_suggestions = suggestion_rows.style.format(precision=4)
+                            displayed_suggestions = displayed_suggestions.set_properties(
+                                subset=(
+                                    last_selected_rows,
+                                    suggestion_rows.columns.drop("Télécharger"),
+                                ),
+                                **{"background-color": "#555555"},
+                            )
                         selected_ids_key = "_".join(
                             sorted(selected_ids)
                         )
+                        editor_key = f"mosaic_suggestions_{reference_id}_{selected_ids_key}"
+                        revision = st.session_state.get("mosaic_suggestions_revision", 0)
+                        if revision:
+                            editor_key = f"{editor_key}_r{revision}"
                         edited_suggestions = st.data_editor(
-                            suggestion_rows,
-                            key=f"mosaic_suggestions_{reference_id}_{selected_ids_key}",
+                            displayed_suggestions,
+                            key=editor_key,
                             column_config={
                                 "Télécharger": st.column_config.CheckboxColumn(
                                     "Télécharger",
@@ -268,9 +346,75 @@ def render_observation_coverage(observations, candidates=()):
                             ]
                         )
                         proposal_ids = set(proposal_by_id)
+                        previous_suggestions = selected_ids & proposal_ids
+                        added = selected_suggestions - previous_suggestions
+                        removed = previous_suggestions - selected_suggestions
+                        linked_groups = [
+                            set(group) & selected_ids
+                            for group in st.session_state.get("mosaic_linked_candidate_groups", [])
+                        ]
+                        linked_groups = [group for group in linked_groups if group]
+                        try:
+                            if len(added) > 1:
+                                st.session_state["mosaic_candidate_error"] = (
+                                    "Sélectionnez une seule candidate à la fois pour "
+                                    "former un groupe de trois filtres différents."
+                                )
+                                st.session_state["mosaic_suggestions_revision"] = revision + 1
+                                st.rerun()
+                            matches_by_id = {
+                                obsid: matching_candidate_ids(
+                                    proposal_by_id[obsid]["observation"],
+                                    [item["observation"] for item in proposal_items],
+                                    reference_id,
+                                    observations,
+                                )
+                                for obsid in added
+                            }
+                            if any(len(matches) != 3 for matches in matches_by_id.values()):
+                                st.session_state["mosaic_candidate_error"] = (
+                                    "Sélection impossible : deux candidates de filtres "
+                                    "différents avec un recouvrement d'au moins 90 % "
+                                    "sont nécessaires."
+                                )
+                                st.session_state["mosaic_suggestions_revision"] = revision + 1
+                                st.rerun()
+                            for changed_ids, select in ((added, True), (removed, False)):
+                                for obsid in changed_ids:
+                                    if select:
+                                        last_selected_ids = matches_by_id[obsid]
+                                        newly_selected = matches_by_id[obsid] - selected_ids
+                                        selected_suggestions.update(newly_selected)
+                                        if newly_selected:
+                                            linked_groups.append(newly_selected)
+                                    else:
+                                        group_to_remove = {obsid}
+                                        remaining = []
+                                        for group in linked_groups:
+                                            if obsid in group:
+                                                group_to_remove.update(group)
+                                            else:
+                                                remaining.append(group)
+                                        group_to_remove.discard(str(reference_id))
+                                        if obsid == str(reference_id):
+                                            selected_suggestions.add(obsid)
+                                        selected_suggestions.difference_update(group_to_remove)
+                                        linked_groups = remaining
+                        except (ValueError, GEOSException) as exc:
+                            st.error(f"Regroupement des candidates impossible : {exc}")
+                            return reference_id
+                        st.session_state["mosaic_linked_candidate_groups"] = [
+                            sorted(group) for group in linked_groups
+                        ]
                         next_selected_ids = (
                             selected_ids - proposal_ids
                         ) | selected_suggestions
+                        st.session_state["mosaic_last_selected_candidate_ids"] = sorted(
+                            last_selected_ids & next_selected_ids
+                        )
+                        rejected_ids.update((selected_ids - next_selected_ids) & proposal_ids)
+                        rejected_ids.difference_update(next_selected_ids)
+                        st.session_state["mosaic_rejected_candidate_ids"] = sorted(rejected_ids)
                         extension_ids = (
                             set(st.session_state.get("mosaic_extension_ids", []))
                             - proposal_ids

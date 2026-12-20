@@ -27,7 +27,6 @@ from core.mast import (
     fetch_preview_image,
     get_obsid,
     get_products,
-    is_preview_product,
     is_science_image_observation,
     mission_matches,
     observation_instrument_score,
@@ -37,8 +36,7 @@ from core.mast import (
     product_quality_score,
     product_size,
     product_preference_score,
-    preview_product_priority,
-    product_preview_url,
+    remote_product_size,
     resolve_target,
     resize_preview_image,
     search_observations,
@@ -51,6 +49,11 @@ from telescope.JWST.download_JWST import exposure_identifiers
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_preview_image(preview_url):
     return resize_preview_image(fetch_preview_image(preview_url), max_dimension=2048)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_remote_product_size(data_uri):
+    return remote_product_size(data_uri)
 
 
 observation_table = declare_observation_table()
@@ -149,7 +152,6 @@ def render_mast_search_status():
         st.session_state["target"] = job["target"]
         st.session_state["download_root"] = job["download_root"]
         st.session_state["products"] = []
-        st.session_state["previews"] = []
         st.session_state["selected_observation_ids"] = []
         st.session_state["mosaic_extension_ids"] = []
         st.session_state["preview_observation_index"] = 0
@@ -335,7 +337,8 @@ def render():
             MISSIONS,
             help=(
                 "La mission choisie filtre les observations. "
-                "Ses types de produits prioritaires sont ensuite mis en avant."
+                "Ses types de produits prioritaires sont ensuite mis en avant. "
+                "TESS, Kepler et FUSE sont masquées, y compris avec « Toutes »."
             ),
         )
         col3, col4 = st.columns(2)
@@ -359,8 +362,13 @@ def render():
             previous_job["cancellation"].cancel()
         st.session_state["observations"] = []
         st.session_state["products"] = []
-        st.session_state["previews"] = []
         st.session_state["mosaic_proposal_history"] = {}
+        st.session_state.pop("mosaic_linked_candidate_groups", None)
+        st.session_state.pop("mosaic_last_selected_candidate_ids", None)
+        st.session_state.pop("mosaic_rejected_candidate_ids", None)
+        st.session_state.pop("mosaic_reset_candidate_ids", None)
+        st.session_state.pop("mosaic_candidate_error", None)
+        st.session_state.pop("mosaic_suggestions_revision", None)
         st.session_state.pop("products_selection_context", None)
         st.session_state.pop("product_selection_notices", None)
         st.session_state["observation_editor_generation"] = (
@@ -472,7 +480,6 @@ def render():
         previous_context = st.session_state.get("products_selection_context")
         if previous_context is not None and previous_context != products_context:
             st.session_state["products"] = []
-            st.session_state["previews"] = []
             st.session_state.pop("products_selection_context", None)
             st.session_state.pop("product_selection_notices", None)
             st.warning(
@@ -484,33 +491,25 @@ def render():
                 st.warning("Cochez au moins une observation.")
             else:
                 loaded = []
-                previews = []
+                size_notices = []
                 try:
                     with st.spinner("Récupération des produits MAST…"):
                         for obsid in selected_ids:
                             obs = id_to_obs[obsid]
                             roman_primary = roman_primary_product(obs)
+                            if roman_primary and not product_size(roman_primary):
+                                try:
+                                    roman_primary["size"] = cached_remote_product_size(
+                                        roman_primary["dataURI"]
+                                    )
+                                except (OSError, RuntimeError) as exc:
+                                    size_notices.append(
+                                        "Taille indisponible pour "
+                                        f"{roman_primary['productFilename']} : {exc}"
+                                    )
                             products_for_observation = (
                                 [roman_primary] if roman_primary else get_products(obsid)
                             )
-                            observation_previews = [
-                                product for product in products_for_observation
-                                if is_preview_product(product)
-                                and product_preview_url(product)
-                            ]
-                            observation_previews.sort(key=preview_product_priority)
-                            preview_url = (
-                                product_preview_url(observation_previews[0])
-                                if observation_previews else observation_preview_url(obs)
-                            )
-                            if preview_url:
-                                previews.append({
-                                    "_preview_url": preview_url,
-                                    "_obsid": obsid,
-                                    "_target": obs.get("target_name", "Cible inconnue"),
-                                    "_mission": obs.get("obs_collection", "Mission inconnue"),
-                                    "_filters": obs.get("filters", ""),
-                                })
                             for product in products_for_observation:
                                 image_product = prepare_science_image_product(
                                     product,
@@ -536,10 +535,10 @@ def render():
                         coverage_reference,
                         extension_ids=st.session_state.get("mosaic_extension_ids", []),
                     )
+                    notices.extend(size_notices)
                     for index, product in enumerate(loaded):
                         product["_auto_selected"] = index in automatic
                     st.session_state["products"] = loaded
-                    st.session_state["previews"] = previews
                     st.session_state["products_key"] = ",".join(selected_ids)
                     st.session_state["products_selection_context"] = products_context
                     st.session_state["product_selection_notices"] = notices
@@ -553,29 +552,6 @@ def render():
                         )
                 except RuntimeError as exc:
                     st.error(f"Erreur de récupération des produits : {exc}")
-
-    previews = st.session_state.get("previews", [])
-    if previews:
-        st.subheader("Galerie des previews")
-        st.caption(
-            "Les previews sont des aperçus légers associés aux observations ; "
-            "ils sont séparés des fichiers scientifiques."
-        )
-        preview_columns = st.columns(3)
-        for index, preview in enumerate(previews):
-            with preview_columns[index % len(preview_columns)]:
-                st.caption(
-                    f"{preview['_target']} · {preview['_mission']} · "
-                    f"Observation {preview['_obsid']} · "
-                    f"Filtres : {preview['_filters'] or 'Non renseignés'}"
-                )
-                try:
-                    st.image(
-                        cached_preview_image(preview["_preview_url"]),
-                        width="stretch",
-                    )
-                except (RuntimeError, ValueError) as exc:
-                    st.error(f"Impossible d’afficher l’aperçu : {exc}")
 
     for notice in st.session_state.get("product_selection_notices", []):
         st.warning(notice)
@@ -601,7 +577,8 @@ def render():
                 "Les images Roman ASDF sont conservées et converties automatiquement "
                 "en FITS après téléchargement. Le FITS contient l'image scientifique "
                 "et un WCS approché, mais pas les données de qualité ni d'incertitude. "
-                "L’assemblage de mosaïques Roman n’est pas encore pris en charge. "
+                "Les FITS Roman convertis peuvent être assemblés dans la page "
+                "Mosaïques. "
                 "Seule l’image principale indiquée par l’observation est proposée "
                 "lorsque son lien direct est disponible."
             )

@@ -1,13 +1,14 @@
-"""Catalogue de filtres photométriques d'imagerie JWST et HST.
+"""Catalogue de filtres photométriques d'imagerie JWST, HST et Roman.
 
 FILTRES[télescope][instrument][canal][nom] donne un Filtre. Les noms de canaux
 SW/LW NIRCam désignent les groupes de détecteurs ; les valeurs sont moyennées,
 pas spécifiques à un détecteur. Les canaux HST correspondent aux profils SVO.
 
 longueur_onde_um est la longueur d'onde pivot en micromètres, issue des profils
-SVO (NIRCam : version 2025). Ce n'est ni une bande passante ni une garantie de
-la longueur d'onde d'une observation : les rampes ACS sont réglables, les
-filtres à quadrants ont un champ limité et les profils peuvent varier.
+SVO pour les filtres HST/JWST (NIRCam : version 2025) et des tables STScI pour
+Roman. Ce n'est ni une bande passante ni une garantie de la longueur d'onde
+d'une observation : les rampes ACS sont réglables, les filtres à quadrants ont
+un champ limité et les profils peuvent varier.
 Une valeur None indique une longueur d'onde réglable ou non renseignée. Les
 fuites de transmission peuvent aussi déplacer le pivot loin de la raie ciblée.
 
@@ -20,6 +21,7 @@ tenir compte des métadonnées et du décalage spectral.
 Les éléments spectroscopiques, polariseurs et filtres de densité neutre ne
 sont pas inclus. Les filtres coronographiques MIRI sont explicitement signalés.
 Ce catalogue statique ne modifie pas les recherches ou traitements de l'appli.
+Les filtres Roman WFI sont des bandes larges sans cible chimique dédiée.
 
 Sources :
 https://svo2.cab.inta-csic.es/theory/fps/
@@ -34,6 +36,7 @@ https://www.stsci.edu/instruments/wfpc2/Wfpc2_hand4/wfpc2_inst_hb.pdf
 https://glenn-schneider.com/FILTERS.html
 https://hst-docs.stsci.edu/acsdhb/chapter-5-acs-data-analysis/5-5-ramp-filters
 https://www.stsci.edu/hst/wfpc2/Wfpc2_hand_current/ch3_opticalfilters4.html
+https://roman-docs.stsci.edu/roman-instruments/the-wide-field-instrument/observing-with-the-wfi/wfi-optical-elements
 """
 
 from dataclasses import dataclass
@@ -48,6 +51,44 @@ class Filtre:
 
 
 FILTRES: dict[str, dict[str, dict[str, dict[str, Filtre]]]] = {
+    "ROMAN": {
+        "WFI": {
+            "WFI": {
+                "F062": Filtre(
+                    0.6291, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F087": Filtre(
+                    0.8696, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F106": Filtre(
+                    1.0567, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F129": Filtre(
+                    1.2901, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F146": Filtre(
+                    1.4378, (),
+                    "Bande ultra-large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F158": Filtre(
+                    1.5749, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F184": Filtre(
+                    1.8394, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+                "F213": Filtre(
+                    2.1230, (),
+                    "Bande large photométrique ; aucune raie chimique dédiée.",
+                ),
+            },
+        },
+    },
     "JWST": {
         "MIRI": {
             "MIRIMAGE": {
@@ -574,6 +615,10 @@ def cibles_filtre(telescope, instrument, nom, detecteur=""):
             "NRCALONG", "NRCBLONG", "NRCA5", "NRCB5",
         }:
             canaux = {"LW": canaux["LW"]}
+        elif telescope == "ROMAN" and instrument == "WFI" and re.fullmatch(
+            r"(?:WFI|SCA)(?:0[1-9]|1[0-8])", detecteur
+        ):
+            canaux = {"WFI": canaux["WFI"]}
         else:
             return None
 

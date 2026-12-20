@@ -31,8 +31,8 @@ Sélectionner des fichiers avec 3 filtres différents.
 ## Créer des mosaïques et des palettes
 
 - Dans **Mosaïques**, indiquez le dossier des images et, au besoin, un
-  dossier de sortie. Si des images HST sont aussi détectées, sélectionnez JWST
-  avant de lancer le traitement ; sinon, il démarre automatiquement.
+  dossier de sortie. Si des images HST ou Roman sont aussi détectées,
+  sélectionnez JWST avant de lancer le traitement ; sinon, il démarre automatiquement.
   L’application recherche récursivement les fichiers
   `_i2d.fits` valides et les assemble par cible, instrument, filtre, mode et
   unité. Les modes spectroscopiques sont ignorés. Par défaut, les mosaïques et

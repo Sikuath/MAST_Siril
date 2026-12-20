@@ -11,6 +11,7 @@ from pathlib import Path
 
 import psutil
 import streamlit as st
+from astropy.io import fits
 
 from core.siril import get_data_directory
 
@@ -19,9 +20,28 @@ TELESCOPE_DIR = Path(__file__).resolve().parents[2] / "telescope"
 MOSAIC_SCRIPTS = {
     "JWST": TELESCOPE_DIR / "JWST" / "JWST_Mosaic.py",
     "HST": TELESCOPE_DIR / "HST" / "HST_Mosaic.py",
+    "ROMAN": TELESCOPE_DIR / "ROMAN" / "ROMAN_Mosaic.py",
 }
-OUTPUT_DIRS = {"JWST": "MOSAICS_JWST", "HST": "MOSAICS_HST"}
+OUTPUT_DIRS = {
+    "JWST": "MOSAICS_JWST",
+    "HST": "MOSAICS_HST",
+    "ROMAN": "MOSAICS_ROMAN",
+}
 HST_SUFFIXES = ("_drc.fits", "_drz.fits", "_flc.fits", "_flt.fits")
+ROMAN_SUFFIXES = ("_cal.fits", "_coadd.fits")
+
+
+def is_roman_image(path):
+    if not path.name.lower().endswith(ROMAN_SUFFIXES):
+        return False
+    try:
+        header = fits.getheader(path)
+    except (OSError, ValueError):
+        return False
+    return (
+        header.get("ROMCONV") is True
+        and str(header.get("TELESCOP") or "").strip().upper() == "ROMAN"
+    )
 
 
 def detect_telescopes(source):
@@ -41,6 +61,8 @@ def detect_telescopes(source):
                 tuple(f"{suffix}.gz" for suffix in HST_SUFFIXES)
             ):
                 detected.add("HST")
+            elif name.endswith(ROMAN_SUFFIXES) and is_roman_image(path):
+                detected.add("ROMAN")
     return [telescope for telescope in MOSAIC_SCRIPTS if telescope in detected]
 
 
@@ -134,9 +156,9 @@ def run_mosaic(
 def render():
     st.title("🧩 Mosaïques")
     st.markdown(
-        "Assemblez les images JWST et HST téléchargées depuis MAST. "
+        "Assemblez les images JWST, HST et Roman téléchargées depuis MAST. "
         "Le traitement adapté est choisi selon les fichiers détectés. "
-        "Si les deux télescopes sont présents, choisissez celui à traiter."
+        "Si plusieurs télescopes sont présents, choisissez celui à traiter."
     )
     try:
         default_directory = get_data_directory()
@@ -148,8 +170,9 @@ def render():
         "Dossier contenant les images",
         value=st.session_state.get("download_root", default_directory),
         help=(
-            "Recherche récursive des fichiers JWST *_i2d.fits et HST "
-            "*_drc/_drz/_flc/_flt.fits (éventuellement compressés en .gz)."
+            "Recherche récursive des fichiers JWST *_i2d.fits, HST "
+            "*_drc/_drz/_flc/_flt.fits (éventuellement compressés en .gz) "
+            "et Roman *_cal.fits/*_coadd.fits convertis par MAST_Siril."
         ),
     )
     output_folder = st.text_input(
@@ -177,7 +200,9 @@ def render():
                 raise ValueError(f"Le dossier source n’existe pas : {source}")
             telescopes = detect_telescopes(source)
             if not telescopes:
-                raise ValueError("Aucune image JWST ou HST compatible trouvée dans ce dossier.")
+                raise ValueError(
+                    "Aucune image JWST, HST ou Roman compatible trouvée dans ce dossier."
+                )
         except (OSError, ValueError, RuntimeError) as exc:
             st.error(f"Impossible de lancer la création des mosaïques : {exc}")
             return

@@ -147,6 +147,42 @@ class ProductSelectionTests(unittest.TestCase):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
         app = AppTest.from_file(str(page))
         roman = observation("1", "F158", "POLYGON 0 0 2 0 2 1 0 1")
+        filename = "r01090_p_v03038001001001_014m38x54y49_f158_coadd.asdf"
+        roman.update(
+            obs_collection="ROMAN", instrument_name="WFI", target_name="NGC 300",
+            intentType="science",
+            dataURL=f"mast:ROMAN/product/{filename}",
+        )
+        app.session_state["observations"] = [roman]
+        app.session_state["selected_observation_ids"] = ["1"]
+        app.run()
+        with patch("core.mast.get_products") as get_products, patch(
+            "core.mast.remote_product_size", return_value=3_000_000_000
+        ) as size_lookup:
+            next(button for button in app.button if "Charger les produits FITS" in button.label).click().run()
+        get_products.assert_not_called()
+        size_lookup.assert_called_once_with(f"mast:ROMAN/product/{filename}")
+        self.assertFalse(app.exception)
+        table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
+        self.assertEqual(table["Nom"].tolist(), [filename])
+        self.assertEqual(table["Taille (Mo)"].tolist(), [3000.0])
+        editor_key = (
+            f"product_editor_{app.session_state['products_key']}_"
+            f"{app.session_state['products_revision']}"
+        )
+        app.session_state[editor_key] = {
+            "edited_rows": {0: {"Télécharger": True}},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        app.run()
+        self.assertTrue(any("3.00 Go connus" in text.value for text in app.markdown))
+        self.assertTrue(any("ASDF" in warning.value for warning in app.warning))
+
+    def test_roman_size_lookup_failure_keeps_product_selectable(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        roman = observation("1", "F158", "POLYGON 0 0 2 0 2 1 0 1")
         filename = "r01089_p_v03038001001001_014m38x54y49_f158_coadd.asdf"
         roman.update(
             obs_collection="ROMAN", instrument_name="WFI", target_name="NGC 300",
@@ -156,13 +192,24 @@ class ProductSelectionTests(unittest.TestCase):
         app.session_state["observations"] = [roman]
         app.session_state["selected_observation_ids"] = ["1"]
         app.run()
-        with patch("core.mast.get_products") as get_products:
+        with patch("core.mast.remote_product_size", side_effect=RuntimeError("MAST indisponible")):
             next(button for button in app.button if "Charger les produits FITS" in button.label).click().run()
-        get_products.assert_not_called()
         self.assertFalse(app.exception)
         table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
         self.assertEqual(table["Nom"].tolist(), [filename])
-        self.assertTrue(any("ASDF" in warning.value for warning in app.warning))
+        self.assertEqual(table["Taille (Mo)"].tolist(), [0.0])
+        editor_key = (
+            f"product_editor_{app.session_state['products_key']}_"
+            f"{app.session_state['products_revision']}"
+        )
+        app.session_state[editor_key] = {
+            "edited_rows": {0: {"Télécharger": True}},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        app.run()
+        self.assertTrue(any("Taille indisponible" in warning.value for warning in app.warning))
+        self.assertTrue(any("1 taille(s) inconnue(s)" in text.value for text in app.markdown))
 
     def test_page_preselects_without_downloading_and_invalidates_on_reference_change(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"

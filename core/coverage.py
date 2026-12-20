@@ -1,5 +1,7 @@
 import math
+import re
 from collections import defaultdict
+from itertools import combinations
 
 import numpy as np
 from astropy import units as u
@@ -160,6 +162,76 @@ def calculate_coverage(observations, reference_id):
         if common is not None:
             common = common.intersection(geometry) if geometry is not None else None
     return reference, filters, common, errors
+
+
+def candidate_filter_tokens(observation):
+    value = str(observation.get("filters") or "").strip().upper()
+    if value in {"", "UNKNOWN", "NONE", "N/A"}:
+        return frozenset()
+    return frozenset(
+        part
+        for part in re.split(r"[;,+/\s]+", value)
+        if part and not part.startswith("CLEAR") and part not in {"UNKNOWN", "NONE"}
+    )
+
+
+def matching_candidate_ids(observation, candidates, reference_id, observations):
+    """Trouve deux candidates de filtres distincts pour la même zone du ciel."""
+    obsid = str(get_obsid(observation))
+    selected_filters = candidate_filter_tokens(observation)
+    if any(
+        str(observation.get(field) or "").strip().upper() in {"", "UNKNOWN", "NONE", "N/A"}
+        for field in ("filters", "obs_collection", "instrument_name", "target_name")
+    ) or not selected_filters:
+        return {obsid}
+    selected_groups = {coverage_group(item) for item in observations}
+    matching = [
+        candidate for candidate in candidates
+        if coverage_group(candidate) in selected_groups
+        and candidate_filter_tokens(candidate)
+        and candidate_filter_tokens(candidate).isdisjoint(selected_filters)
+    ]
+    _, projected, _ = project_observations([*observations, observation, *matching], reference_id)
+    if obsid not in projected:
+        return {obsid}
+    geometry = projected[obsid]
+    selected_ids = {str(get_obsid(item)) for item in observations}
+    eligible = {}
+    for candidate in matching:
+        candidate_id = str(get_obsid(candidate))
+        other = projected.get(candidate_id)
+        if other is None:
+            continue
+        overlap = geometry.intersection(other).area
+        if overlap >= 0.90 * geometry.area and overlap >= 0.90 * other.area:
+            tokens = candidate_filter_tokens(candidate)
+            choice = (
+                candidate_id, tokens, min(overlap / geometry.area, overlap / other.area)
+            )
+            previous = eligible.get(tokens)
+            if previous is None or (
+                -(candidate_id in selected_ids), -choice[2], candidate_id
+            ) < (-(previous[0] in selected_ids), -previous[2], previous[0]):
+                eligible[tokens] = choice
+    pairs = (
+        (first, second)
+        for first, second in combinations(eligible.values(), 2)
+        if first[1].isdisjoint(second[1])
+    )
+    best = min(
+        pairs,
+        key=lambda pair: (
+            -sum(item[0] in selected_ids for item in pair),
+            -min(item[2] for item in pair),
+            -sum(item[2] for item in pair),
+            tuple(sorted(item[0] for item in pair)),
+        ),
+        default=None,
+    )
+    if best is None:
+        return {obsid}
+    first, second = best
+    return {obsid, first[0], second[0]}
 
 
 def suggest_mosaic_observations(observations, candidates, reference_id):

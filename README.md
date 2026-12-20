@@ -1,3 +1,5 @@
+# Application développée sous linux. La portabilité sous windows se fera ultérieurement
+
 # MAST Siril Explorer
 
 Application web Streamlit pour rechercher des observations astronomiques dans
@@ -11,8 +13,9 @@ et ouvrir l'interface graphique de Siril.
 - Recherche MAST en tâche de fond, avec possibilité d’annuler une recherche en
   cours.
 - Filtrage des observations par mission : JWST, Roman, HST, Euclid, Spitzer,
-  GALEX, TESS, Kepler, Chandra, XMM ou FUSE, ainsi qu’une option « Toutes ».
-- Galerie de previews MAST légères, distinctes des fichiers scientifiques.
+  GALEX, Chandra ou XMM, ainsi qu’une option « Toutes ». TESS, Kepler et FUSE
+  sont masquées et exclues des résultats.
+- Aperçu MAST léger de l'observation active, distinct des fichiers scientifiques.
   Les grandes bordures blanches des aperçus sont détectées approximativement,
   rendues transparentes et recadrées, sans modifier les fichiers FITS.
   Les très grands aperçus JPEG sont réduits avant affichage ; les images
@@ -43,7 +46,7 @@ et ouvrir l'interface graphique de Siril.
 L’application et le traitement des mosaïques utilisent les dépendances de
 [`requirements.txt`](./requirements.txt).
 
-## Installation et démarrage
+## Installation et démarrage linux
 
 Depuis la racine du dépôt, créez un environnement virtuel et installez les
 dépendances Python :
@@ -116,9 +119,20 @@ Dans **Recherche MAST** :
    les empreintes absentes ou non interprétables sont signalées. À droite de la
    carte, ouvrez **Observations candidates** pour voir les observations non
    cochées du même groupe susceptibles de combler la référence ou d'étendre la
-   mosaïque avec recouvrement. Cochez **Ajouter automatiquement les observations
-   qui agrandissent la mosaïque** pour ajouter les candidates qui étendent la
-   couverture ; après chargement de leurs produits, leurs expositions JWST sont
+   mosaïque avec recouvrement. Cocher une candidate coche aussi deux candidates
+   de filtres différents déjà sélectionnés, choisies selon le meilleur
+   recouvrement (au moins 90 % dans les deux sens). Si elles ne sont pas toutes
+   deux disponibles, la sélection est refusée. Les décocher retire leur
+   sélection groupée, sans toucher aux observations déjà sélectionnées hors du
+   panneau. Le dernier groupe sélectionné apparaît en gris dans le tableau.
+   Les candidates retirées ensemble restent visibles barrées et peuvent
+   être recochées. **Réinitialiser les candidates** décoche celles du tableau et
+   efface leurs marques, sans toucher aux autres observations sélectionnées ;
+   elles restent disponibles dans le tableau. Cet état est aussi réinitialisé
+   à la prochaine recherche. Cochez **Ajouter
+   automatiquement les observations qui agrandissent la mosaïque** pour
+   ajouter les candidates qui étendent la couverture ; après chargement de
+   leurs produits, leurs expositions JWST sont
    présélectionnées. Le classement utilise les empreintes estimées des
    observations, pas les empreintes propres aux fichiers. Cochez les
    observations voulues dans le tableau de recherche. Les candidates dont
@@ -130,14 +144,14 @@ Dans **Recherche MAST** :
    niveau 3 ne le sont pas. Les empreintes MAST sont celles des observations,
    pas celles de chaque fichier : elles ne garantissent pas la couverture réelle
    des FITS téléchargés.
-4. Consultez la galerie de previews, vérifiez les images scientifiques
+4. Vérifiez les images scientifiques
    sélectionnées, leur nombre par filtre et leur taille, ajustez-les si besoin,
    puis téléchargez-les. Les images Roman `_cal.asdf` et `_coadd.asdf` sont
    conservées et converties automatiquement en FITS dans le même dossier.
    Leur WCS FITS est une approximation vérifiée sur une grille ; les tableaux
-   de qualité et d'incertitude restent uniquement dans l'ASDF. L'assemblage
-   de mosaïques Roman n'est pas encore pris en charge. Lorsque le lien direct
-   est disponible, seule l'image principale de chaque observation est proposée ;
+   de qualité et d'incertitude restent uniquement dans l'ASDF. Lorsque le lien
+   direct est disponible, seule l'image principale de chaque observation est
+   proposée ;
    sa taille peut être inconnue avant téléchargement. La signature ASDF et la
    taille annoncée sont vérifiées ; le contenu scientifique n'est pas validé.
    Le score supérieur indique une préférence
@@ -175,17 +189,17 @@ les différentes missions.
 
 Dans **Mosaïques** (barre latérale), indiquez le dossier contenant les images
 et, si besoin, un dossier de sortie. L’application détecte récursivement les
-fichiers JWST et HST. Si les deux types sont présents, choisissez le télescope
-à traiter ; sinon, le script adapté est lancé automatiquement. Pour traiter
-l’autre télescope, relancez la détection et sélectionnez-le. Par défaut, les
-résultats JWST vont dans `MOSAICS_JWST` et les résultats HST dans `MOSAICS_HST`.
-Avec un dossier de sortie personnalisé, les résultats sont écrits directement
-dans celui-ci.
+fichiers JWST, HST et Roman compatibles. Si plusieurs types sont présents,
+choisissez le télescope à traiter ; sinon, le script adapté est lancé
+automatiquement. Pour traiter un autre télescope, relancez la détection et
+sélectionnez-le. Par défaut, les résultats vont dans `MOSAICS_JWST`,
+`MOSAICS_HST` ou `MOSAICS_ROMAN`. Avec un dossier de sortie personnalisé, les
+résultats sont écrits directement dans celui-ci.
 
 Les fichiers JWST `_i2d.fits` sont assemblés par cible,
 instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
 l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
-l’historique du script. Pendant le traitement JWST ou HST, un graphique affiche
+l’historique du script. Pendant le traitement, un graphique affiche
 chaque seconde l’activité CPU du processus : 100 % correspond à un cœur logique ; une
 utilisation de plusieurs cœurs peut dépasser 100 %. Il ne mesure pas le GPU.
 
@@ -224,6 +238,15 @@ python telescope/HST/HST_Mosaic.py ~/Astro/MAST
 L'option `--output` permet de choisir un autre dossier de sortie. Les mosaïques
 HST peuvent être sélectionnées dans **Recomposition et palettes** comme les
 mosaïques JWST.
+
+Roman prend en charge les FITS `_cal.fits` et `_coadd.fits` produits par le
+convertisseur de l’application, identifiés par `ROMCONV` et `TELESCOP=ROMAN`.
+Ils sont regroupés séparément par produit, cible (ou identifiant du produit
+si la cible manque), instrument, détecteur, filtre et unité. Les produits
+`_coadd` de MAST sont déjà des mosaïques ; ils peuvent être réassemblés entre
+eux, mais jamais avec les expositions `_cal`. Les sorties et cartes d’empreinte
+sont enregistrées dans `MOSAICS_ROMAN` par défaut. Les FITS qui ne portent pas
+les marqueurs de conversion Roman sont ignorés.
 
 ### Recomposition et palettes
 

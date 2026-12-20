@@ -120,6 +120,44 @@ class MosaicPageTests(unittest.TestCase):
             self.assertEqual(app.progress[0].value, 100)
             self.assertFalse(app.exception)
 
+    def test_detects_and_launches_roman_mosaic_script(self):
+        from astropy.io import fits
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        app = AppTest.from_file(str(page)).run()
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            roman_header = fits.Header({"ROMCONV": True, "TELESCOP": "ROMAN"})
+            fits.PrimaryHDU(header=roman_header).writeto(
+                Path(source) / "image_cal.fits"
+            )
+            # A similarly named FITS from another mission is not Roman input.
+            fits.PrimaryHDU().writeto(Path(source) / "other_coadd.fits")
+            app.text_input[0].set_value(source)
+            app.text_input[1].set_value(output)
+            process = type("Process", (), {
+                "pid": os.getpid(),
+                "stdout": StringIO("MOSAIC_PROGRESS:SCAN:1:1\n"),
+                "wait": lambda self: 0,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *args: None,
+            })()
+            with patch("subprocess.Popen", return_value=process) as run:
+                app.button[0].click().run()
+
+            command = run.call_args.args[0]
+            script = (
+                Path(__file__).resolve().parents[1]
+                / "telescope"
+                / "ROMAN"
+                / "ROMAN_Mosaic.py"
+            )
+            self.assertEqual(command[1:3], ["-u", str(script)])
+            self.assertEqual(command[3], str(Path(source).resolve()))
+            self.assertEqual(command[4:], ["--output", str(Path(output).resolve())])
+            self.assertTrue(any("Activité CPU — ROMAN" in item.value for item in app.markdown))
+            self.assertTrue(app.success)
+            self.assertFalse(app.exception)
+
     def test_empty_folder_reports_no_supported_images(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
         app = AppTest.from_file(str(page)).run()
@@ -129,7 +167,7 @@ class MosaicPageTests(unittest.TestCase):
             with patch("subprocess.Popen") as run:
                 app.button[0].click().run()
             run.assert_not_called()
-            self.assertTrue(any("Aucune image JWST ou HST" in e.value for e in app.error))
+            self.assertTrue(any("Aucune image JWST, HST ou Roman" in e.value for e in app.error))
             self.assertFalse(app.exception)
 
     def test_mixed_folder_requires_choice_and_runs_only_selected_script(self):
@@ -152,7 +190,7 @@ class MosaicPageTests(unittest.TestCase):
                     with patch("subprocess.Popen", return_value=process) as run:
                         app.button[0].click().run()
                         run.assert_not_called()
-                        self.assertEqual(app.radio[0].options, ["JWST", "HST"])
+                        self.assertEqual(app.radio[0].options, ["JWST", "HST", "ROMAN"])
                         self.assertIsNone(app.radio[0].value)
                         app.button[1].click().run()
                         run.assert_not_called()
@@ -235,7 +273,7 @@ class MosaicPageTests(unittest.TestCase):
             with patch("subprocess.Popen") as run:
                 app.button[0].click().run()
                 run.assert_not_called()
-            self.assertTrue(any("Aucune image JWST ou HST" in e.value for e in app.error))
+            self.assertTrue(any("Aucune image JWST, HST ou Roman" in e.value for e in app.error))
 
     def test_cpu_chart_updates_while_script_is_silent(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"

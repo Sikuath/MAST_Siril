@@ -59,8 +59,8 @@ et [AstroDrizzle dans le pipeline HST](https://hst-docs.stsci.edu/drizzpac/chapt
 ## Créer des mosaïques
 
 Dans **Mosaïques**, indiquez le dossier des images et, au besoin, un dossier
-de sortie. Si des images JWST sont aussi détectées, sélectionnez HST avant de
-lancer le traitement ; sinon, il démarre automatiquement. Le traitement
+de sortie. Si des images JWST ou Roman sont aussi détectées, sélectionnez HST
+avant de lancer le traitement ; sinon, il démarre automatiquement. Le traitement
 recherche récursivement les produits `_drc.fits`,
 `_drz.fits`, `_flc.fits` et `_flt.fits`. Chaque type de produit est assemblé
 séparément, par cible, instrument, détecteur, filtre et unité. Les extensions

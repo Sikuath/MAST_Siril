@@ -22,10 +22,6 @@ TELESCOPE_INSTRUMENTS = {
             "priority": 2,
             "detectors": {"24": 100, "70": 80, "160": 60},
         },
-        "IRS": {
-            "priority": 3,
-            "detectors": {"SL": 80, "LL": 80, "SH": 70, "LH": 70},
-        },
     },
     "GALEX": {
         "GALEX": {"priority": 1, "detectors": {"FUV": 100, "NUV": 100}},
@@ -40,13 +36,13 @@ TELESCOPE_INSTRUMENTS = {
         "PHOTOMETER": {"priority": 1, "detectors": {"CCD": 100}},
     },
     "Chandra": {
-        "ACIS": {"priority": 1, "detectors": {"ACIS-I": 100, "ACIS-S": 90}},
-        "HRC": {"priority": 2, "detectors": {"HRC-I": 80, "HRC-S": 70}},
+        "ACIS-I": {"priority": 1, "detectors": {"ACIS-I": 100}},
+        "ACIS-S": {"priority": 1, "detectors": {"ACIS-S": 90}},
+        "HRC-I": {"priority": 2, "detectors": {"HRC-I": 80}},
     },
     "XMM": {
         "EPIC": {"priority": 1, "detectors": {"PN": 100, "MOS1": 90, "MOS2": 90}},
         "OM": {"priority": 2, "detectors": {"OPTICAL": 70}},
-        "RGS": {"priority": 3, "detectors": {"RGS1": 60, "RGS2": 60}},
     },
     "FUSE": {
         "FUSE": {"priority": 1, "detectors": {"LWRS": 80, "MDRS": 80, "HIRS": 60}},
@@ -332,7 +328,7 @@ def is_imaging_product(product):
         # Imagerie X uniquement
         return (
             dataproduct_type == "IMAGE"
-            and "ACIS" in instrument
+            and any(name in instrument for name in ("ACIS-I", "ACIS-S", "HRC-I"))
         )
 
     elif mission == "XMM":

@@ -16,6 +16,11 @@ class FilterCatalogueTests(unittest.TestCase):
             self.assertTrue(FILTRES["HST"][instrument])
         for instrument in ("NIRCAM", "MIRI", "NIRISS"):
             self.assertTrue(FILTRES["JWST"][instrument])
+        self.assertEqual(len(FILTRES["ROMAN"]["WFI"]["WFI"]), 8)
+        roman_filter = FILTRES["ROMAN"]["WFI"]["WFI"]["F213"]
+        self.assertAlmostEqual(roman_filter.longueur_onde_um, 2.1230)
+        self.assertEqual(roman_filter.cibles, ())
+        self.assertIn("aucune raie", roman_filter.remarque)
 
     def test_identification_respects_instrument_and_detector(self):
         self.assertEqual(cibles_filtre("HST", "WFC3", "F658N", "UVIS"), ("[N II]",))
@@ -28,6 +33,10 @@ class FilterCatalogueTests(unittest.TestCase):
         self.assertIsNone(cibles_filtre("JWST", "NIRCAM", "F164N", "NRCALONG"))
         self.assertIsNone(cibles_filtre("JWST", "INCONNU", "F164N"))
         self.assertEqual(cibles_filtre("JWST", "NIRCAM", "F200W"), ())
+        self.assertEqual(cibles_filtre("ROMAN", "WFI", "F062", "WFI01"), ())
+        self.assertEqual(cibles_filtre("ROMAN", "WFI", "F146", "SCA18"), ())
+        self.assertIsNone(cibles_filtre("ROMAN", "WFI", "GRISM", "WFI01"))
+        self.assertIsNone(cibles_filtre("ROMAN", "WFI", "F062", "WFI19"))
 
     def test_combined_filters_pupil_and_missing_metadata(self):
         self.assertEqual(filtres_en_tete({
@@ -46,6 +55,10 @@ class FilterCatalogueTests(unittest.TestCase):
             "TELESCOP": "HST", "INSTRUME": "WFPC2", "DETECTOR": "WF3",
             "FILTER": "FQCH4N_C",
         }), [("FQCH4N_C", ("CH4",))])
+        self.assertEqual(filtres_en_tete({
+            "TELESCOP": "ROMAN", "INSTRUME": "WFI", "DETECTOR": "WFI01",
+            "FILTER": "F146",
+        }), [("F146", ())])
         self.assertEqual(filtres_en_tete({"FILTER": "F502N"}), [("F502N", None)])
         self.assertEqual(filtres_en_tete({}), [])
 

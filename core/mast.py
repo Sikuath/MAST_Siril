@@ -10,8 +10,6 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from core.dictionary import (
-    FILE_TYPE_SCORES,
-    MISSION_ALIASES,
     instrument_score,
     is_imaging_product,
     product_quality_score,
@@ -20,16 +18,21 @@ from core.dictionary import (
 )
 from telescope.ROMAN import download_ROMAN
 
-# Produits FITS pertinents pour la recherche d'images et mosaïques
-IMAGE_PRODUCTS = {
-    mission: tuple(pattern for pattern, _ in preferences)
-    for mission, preferences in FILE_TYPE_SCORES.items()
-}
-
 APP_VERSION = "0.3"
 MAST_API = "https://mast.stsci.edu/api/v0/invoke"
 MAST_DOWNLOAD = "https://mast.stsci.edu/api/v0.1/Download/file"
-MISSIONS = ["Toutes", *IMAGE_PRODUCTS]
+ACTIVE_MISSIONS = (
+    "JWST (James Webb Space Telescope)",
+    "NGRST (Nancy Grace Roman Space Telescope)",
+    "HST (Hubble Space Telescope)",
+    "Euclid",
+    "Spitzer",
+    "GALEX",
+    "Chandra",
+    "XMM",
+)
+HIDDEN_MISSIONS = frozenset({"TESS", "Kepler", "FUSE"})
+MISSIONS = ["Toutes", *ACTIVE_MISSIONS]
 DEFAULT_DOWNLOAD_DIR = str(Path.home() / "Astro" / "MAST")
 MAST_PREVIEW_TYPES = (
     "PREVIEW",
@@ -353,12 +356,15 @@ def observation_instrument_score(obs):
     )
 
 def mission_matches(obs, mission):
+    collection_key = telescope_key(obs.get("obs_collection", ""))
     if mission == "Toutes":
-        return True
+        return collection_key not in HIDDEN_MISSIONS
 
-    collection = str(obs.get("obs_collection", "")).upper()
-
-    return telescope_key(collection) == telescope_key(mission)
+    mission_key = telescope_key(mission)
+    return (
+        mission_key not in HIDDEN_MISSIONS
+        and collection_key == mission_key
+    )
 
 def safe_name(value):
     value = re.sub(r"[^\w.-]+", "_", str(value).strip(), flags=re.UNICODE)
