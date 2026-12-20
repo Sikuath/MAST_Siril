@@ -66,6 +66,9 @@ python telescope/ROMAN/convert_ROMAN.py chemin/image_cal.asdf
 - Les sorties et leurs cartes d'empreinte sont enregistrées par défaut dans
   `MOSAICS_ROMAN`. Un dossier de sortie personnalisé reçoit directement les
   résultats.
+- Les images et tableaux de travail utilisent des fichiers temporaires sur
+  disque pour limiter la RAM ; configurez le dossier temporaire dans
+  **Configuration** et prévoyez de l'espace libre. La RAM n'est pas strictement limitée.
 
 Avant l'assemblage, chaque image en `DN/s` est convertie en `MJy/sr` avec son
 facteur photométrique Roman enregistré dans l'ASDF d'origine. Celui-ci doit

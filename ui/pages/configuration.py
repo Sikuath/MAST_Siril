@@ -6,6 +6,7 @@ from core.palettes import delete_palette, load_palettes, rename_palette
 from core.siril import (
     CONFIG_PATH,
     get_data_directory,
+    get_mosaic_temp_directory,
     load_siril_settings,
     save_siril_settings,
 )
@@ -17,12 +18,14 @@ def render():
     try:
         config = load_siril_settings()
         data_directory = get_data_directory()
+        mosaic_temp_directory = get_mosaic_temp_directory()
     except RuntimeError as exc:
         st.error(str(exc))
         return
 
     st.session_state.setdefault("siril_settings_executable", config["siril_path"])
     st.session_state.setdefault("settings_data_directory", data_directory)
+    st.session_state.setdefault("settings_mosaic_temp_directory", mosaic_temp_directory)
     st.session_state.setdefault(
         "siril_settings_arguments",
         json.dumps(config.get("siril_args", []), ensure_ascii=False),
@@ -46,6 +49,13 @@ def render():
             width=600,
             help='Liste JSON, par exemple ["run", "--command=siril", "org.siril.Siril"].',
         )
+        st.subheader("Fichiers temporaires des mosaïques")
+        temp_directory = st.text_input(
+            "Dossier temporaire des mosaïques",
+            key="settings_mosaic_temp_directory",
+            width=600,
+            help="Créé si nécessaire ; prévoyez suffisamment d'espace sur disque.",
+        )
         save = st.form_submit_button("Enregistrer la configuration", type="primary")
     if save:
         try:
@@ -54,7 +64,7 @@ def render():
             st.error(f"Liste d'arguments JSON invalide : {exc}")
             return
         try:
-            save_siril_settings(executable, args, directory)
+            save_siril_settings(executable, args, directory, temp_directory)
         except (OSError, RuntimeError, ValueError) as exc:
             st.error(f"Impossible d'enregistrer la configuration : {exc}")
         else:

@@ -10,9 +10,16 @@ import numpy as np
 import roman_datamodels
 from astropy.io import fits
 from astropy.wcs import WCS
-from reproject import reproject_interp
-from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from reproject.mosaicking import find_optimal_celestial_wcs
 from roman_datamodels.datamodels import ImageModel
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.mosaic_memory import (
+    MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
+    write_float32_fits,
+)
+from core.siril import get_mosaic_temp_directory
 
 if __package__:
     from .convert_ROMAN import _science_unit, _source_digest, _source_identity
@@ -53,7 +60,7 @@ def _fallback_target(filename, product_type):
     return parts[0]
 
 
-def load_roman_image(filename):
+def load_roman_image(filename, scratch=None):
     product_type = get_product_type(filename)
     if product_type is None:
         return None, "Type de produit Roman non pris en charge"
@@ -94,18 +101,23 @@ def load_roman_image(filename):
                 "unit": get_header_value(header, "BUNIT"),
                 "product_type": product_type,
             }
+            data = data.astype(np.float32)
+            if scratch is not None:
+                data = scratch.copy(data)
             return {
-                "data": data.astype(np.float32),
+                "data": data,
                 "wcs": wcs,
                 "metadata": metadata,
                 "filename": filename,
                 "asdf_digest": header.get("ASDFSHA"),
             }, None
+    except MosaicScratchError:
+        raise
     except Exception as error:
         return None, str(error)
 
 
-def discover_images(folder):
+def discover_images(folder, scratch=None):
     print("\nRecherche des images Roman...")
     files = sorted(
         path
@@ -118,7 +130,7 @@ def discover_images(folder):
     ignored = []
     for index, filename in enumerate(files, 1):
         print(f"[{index}/{len(files)}] {filename.name}", end=" ", flush=True)
-        image, error = load_roman_image(filename)
+        image, error = load_roman_image(filename, scratch)
         if image is None:
             print("-> IGNORÉ", flush=True)
             ignored.append((filename, error))
@@ -163,7 +175,12 @@ def photometric_factor(image):
     return factor
 
 
-def create_mosaic(images, metadata, output_folder):
+def create_mosaic(images, metadata, output_folder, temp_directory=None):
+    with MosaicScratch(temp_directory or output_folder) as scratch:
+        return _create_mosaic(images, metadata, output_folder, scratch)
+
+
+def _create_mosaic(images, metadata, output_folder, scratch):
     product_type, target, instrument, filter_name, unit = metadata
     detectors = sorted({image["metadata"]["detector"] for image in images})
     detector = detectors[0] if len(detectors) == 1 else "MULTIPLE"
@@ -180,7 +197,7 @@ def create_mosaic(images, metadata, output_folder):
             print("Calibration photométrique des tuiles en MJy/sr...")
             factors = [photometric_factor(image) for image in images]
             inputs = [
-                (image["data"] * factor, image["wcs"])
+                (scratch.copy(image["data"], factor=factor), image["wcs"])
                 for image, factor in zip(images, factors)
             ]
             output_unit = "MJy/sr"
@@ -193,13 +210,7 @@ def create_mosaic(images, metadata, output_folder):
         wcs_out, shape_out = find_optimal_celestial_wcs(inputs, auto_rotate=True)
         print(f"Dimensions : {shape_out}")
         print("Reprojection et assemblage...")
-        mosaic, footprint = reproject_and_coadd(
-            inputs,
-            wcs_out,
-            shape_out=shape_out,
-            reproject_function=reproject_interp,
-            combine_function="mean",
-        )
+        mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out)
 
         filename = "_".join(
             (
@@ -229,14 +240,10 @@ def create_mosaic(images, metadata, output_folder):
                 header.add_history(f"PHOTMJSR {image['filename'].name}: {factor:.12g}")
         header.add_history("Mosaic generated automatically by MAST_Siril.")
 
-        fits.PrimaryHDU(data=mosaic.astype(np.float32), header=header).writeto(
-            output_file, overwrite=True
-        )
+        write_float32_fits(scratch, mosaic, header, output_file)
         footprint_header = header.copy()
         footprint_header["BUNIT"] = "1"
-        fits.PrimaryHDU(
-            data=footprint.astype(np.float32), header=footprint_header
-        ).writeto(footprint_file, overwrite=True)
+        write_float32_fits(scratch, footprint, footprint_header, footprint_file)
         print(f"Mosaïque créée : {output_file.name}")
         return True
     except Exception as error:
@@ -250,6 +257,7 @@ def main():
     )
     parser.add_argument("folder", help="Dossier contenant les images FITS Roman.")
     parser.add_argument("--output", help="Dossier de sortie (facultatif).")
+    parser.add_argument("--temp-dir", help="Dossier temporaire (par défaut : configuration).")
     args = parser.parse_args()
 
     source_folder = Path(args.folder).expanduser().resolve()
@@ -270,16 +278,19 @@ def main():
     print(f"Dossier source : {source_folder}")
     print(f"Dossier sortie : {output_folder}")
 
-    groups, ignored = discover_images(source_folder)
-    print(f"\nGroupes identifiés : {len(groups)}")
-    success = 0
-    failed = 0
-    for index, (metadata, images) in enumerate(groups.items(), 1):
-        print(f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}", flush=True)
-        if create_mosaic(images, metadata, output_folder):
-            success += 1
-        else:
-            failed += 1
+    temp_directory = args.temp_dir if args.temp_dir is not None else get_mosaic_temp_directory()
+    with mosaic_temporary_directory(temp_directory) as temp_path, MosaicScratch(temp_path) as scratch:
+        print(f"Dossier temporaire : {temp_path}")
+        groups, ignored = discover_images(source_folder, scratch)
+        print(f"\nGroupes identifiés : {len(groups)}")
+        success = 0
+        failed = 0
+        for index, (metadata, images) in enumerate(groups.items(), 1):
+            print(f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}", flush=True)
+            if create_mosaic(images, metadata, output_folder, temp_path):
+                success += 1
+            else:
+                failed += 1
 
     print("\n========================================")
     print("           TRAITEMENT TERMINÉ")

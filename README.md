@@ -69,8 +69,9 @@ Streamlit affiche l’adresse locale à ouvrir dans un navigateur.
 
 ## Configuration
 
-Le fichier [`config.json`](./config.json) définit le dossier des données,
-le chemin de l’exécutable Siril et ses arguments. Vous pouvez les modifier dans
+Le fichier [`config.json`](./config.json) définit le dossier des données, le
+dossier temporaire des mosaïques, le chemin de l’exécutable Siril et ses arguments.
+Vous pouvez les modifier dans
 **Configuration**, sous la présentation MAST Siril dans la barre latérale ; les
 arguments sont saisis sous forme de liste JSON.
 Les modifications sont enregistrées dans ce fichier et partagées entre les
@@ -82,7 +83,8 @@ La configuration fournie utilise Flatpak sous Linux :
 {
   "siril_path": "/usr/bin/flatpak",
   "siril_args": ["run", "--command=siril", "org.siril.Siril"],
-  "data_directory": "~/Astro/MAST"
+  "data_directory": "~/Astro/MAST",
+  "mosaic_temp_directory": "~/.cache/MAST_Siril/mosaics"
 }
 ```
 
@@ -126,7 +128,10 @@ Dans **Recherche MAST** :
    sélection groupée, sans toucher aux observations déjà sélectionnées hors du
    panneau. Le dernier groupe sélectionné apparaît en gris dans le tableau.
    Les candidates retirées ensemble restent visibles barrées et peuvent
-   être recochées. **Réinitialiser les candidates** décoche celles du tableau et
+   être recochées. **Sélectionner toutes les candidates** coche toutes celles
+   du tableau, même lorsqu'elles ne forment pas de groupe de trois filtres ;
+   les observations non évaluables restent à ajouter manuellement.
+   **Réinitialiser les candidates** décoche celles du tableau et
    efface leurs marques, sans toucher aux autres observations sélectionnées ;
    elles restent disponibles dans le tableau. Cet état est aussi réinitialisé
    à la prochaine recherche. Cochez **Ajouter
@@ -195,6 +200,20 @@ automatiquement. Pour traiter un autre télescope, relancez la détection et
 sélectionnez-le. Par défaut, les résultats vont dans `MOSAICS_JWST`,
 `MOSAICS_HST` ou `MOSAICS_ROMAN`. Avec un dossier de sortie personnalisé, les
 résultats sont écrits directement dans celui-ci.
+
+Pour limiter la mémoire utilisée, les images et les tableaux de travail sont
+stockés temporairement dans le dossier défini par `mosaic_temp_directory` et
+la reprojection est découpée en blocs. Le dossier est créé si nécessaire ;
+prévoyez suffisamment d'espace libre sur son disque et sur celui de sortie.
+Si le réglage est absent, `~/.cache/MAST_Siril/mosaics` est utilisé par défaut.
+Un dossier temporaire situé en RAM réduit le bénéfice : choisissez plutôt un
+emplacement sur disque si nécessaire.
+Les fichiers temporaires sont supprimés à la fin normale du traitement ou en
+cas d'erreur ; une interruption brutale peut en laisser. La consommation de
+RAM reste dépendante notamment de la taille des images individuelles et ne
+dispose pas d'une limite stricte.
+Les scripts de mosaïque autonomes acceptent `--temp-dir` pour remplacer
+ponctuellement ce dossier configuré.
 
 Les fichiers JWST `_i2d.fits` sont assemblés par cible,
 instrument, filtre, mode et unité. Une barre de progression suit l’analyse et

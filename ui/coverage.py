@@ -202,7 +202,8 @@ def render_observation_coverage(observations, candidates=()):
                     "candidate barre les candidates retirées avec elle ; elles restent "
                     "visibles et peuvent être recochées. Le dernier groupe sélectionné "
                     "apparaît en gris. La réinitialisation décoche les candidates et "
-                    "efface leurs marques."
+                    "efface leurs marques. La sélection globale coche toutes les "
+                    "candidates du tableau, même sans groupe de trois filtres."
                 )
                 try:
                     suggestions, candidate_errors = suggest_mosaic_observations(
@@ -251,7 +252,14 @@ def render_observation_coverage(observations, candidates=()):
                         ),
                     )
                     if proposal_items:
-                        if st.button("Réinitialiser les candidates", key="reset_mosaic_candidates"):
+                        reset_column, select_column = st.columns(2)
+                        reset_clicked = reset_column.button(
+                            "Réinitialiser les candidates", key="reset_mosaic_candidates"
+                        )
+                        select_clicked = select_column.button(
+                            "Sélectionner toutes les candidates", key="select_all_mosaic_candidates"
+                        )
+                        if reset_clicked:
                             proposal_ids = set(proposal_by_id)
                             removed_ids = selected_ids & proposal_ids
                             st.session_state["selected_observation_ids"] = [
@@ -268,6 +276,35 @@ def render_observation_coverage(observations, candidates=()):
                             st.session_state["mosaic_extension_ids"] = sorted(
                                 set(st.session_state.get("mosaic_extension_ids", []))
                                 - removed_ids
+                            )
+                            st.session_state.pop("mosaic_candidate_error", None)
+                            st.session_state["mosaic_suggestions_revision"] = (
+                                st.session_state.get("mosaic_suggestions_revision", 0) + 1
+                            )
+                            st.rerun()
+                        if select_clicked:
+                            proposal_ids = set(proposal_by_id)
+                            next_selected_ids = selected_ids | proposal_ids
+                            st.session_state["selected_observation_ids"] = list(
+                                dict.fromkeys(
+                                    str(get_obsid(observation))
+                                    for observation in [*candidates, *observations]
+                                    if str(get_obsid(observation)) in next_selected_ids
+                                )
+                            )
+                            st.session_state["mosaic_rejected_candidate_ids"] = sorted(
+                                rejected_ids - next_selected_ids
+                            )
+                            st.session_state["mosaic_last_selected_candidate_ids"] = []
+                            st.session_state["mosaic_extension_ids"] = sorted(
+                                (
+                                    set(st.session_state.get("mosaic_extension_ids", []))
+                                    - proposal_ids
+                                    | {
+                                        obsid for obsid, item in proposal_by_id.items()
+                                        if item["extension_percent"] > 0
+                                    }
+                                ) & next_selected_ids
                             )
                             st.session_state.pop("mosaic_candidate_error", None)
                             st.session_state["mosaic_suggestions_revision"] = (

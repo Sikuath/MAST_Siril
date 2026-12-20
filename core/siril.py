@@ -14,6 +14,7 @@ from core.mast import DEFAULT_DOWNLOAD_DIR
 APP_VERSION = "0.3"
 MAX_SCRIPT_SIZE = 1024 * 1024
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
+DEFAULT_MOSAIC_TEMP_DIRECTORY = "~/.cache/MAST_Siril/mosaics"
 _JOBS = {}
 _JOBS_LOCK = threading.Lock()
 _CONFIG_LOCK = threading.RLock()
@@ -50,6 +51,14 @@ def get_data_directory():
     return str(Path(directory.strip()).expanduser())
 
 
+def get_mosaic_temp_directory():
+    config = _read_config()
+    directory = config.get("mosaic_temp_directory", DEFAULT_MOSAIC_TEMP_DIRECTORY)
+    if not isinstance(directory, str) or not directory.strip():
+        raise RuntimeError("config.json doit définir un dossier temporaire de mosaïques non vide.")
+    return str(Path(directory.strip()).expanduser().resolve())
+
+
 def _write_config(config):
     temporary_path = None
     try:
@@ -67,7 +76,7 @@ def _write_config(config):
             temporary_path.unlink()
 
 
-def save_siril_settings(executable, args, data_directory=None):
+def save_siril_settings(executable, args, data_directory=None, mosaic_temp_directory=None):
     if (
         not isinstance(executable, str) or not executable.strip()
         or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args)
@@ -77,12 +86,20 @@ def save_siril_settings(executable, args, data_directory=None):
         not isinstance(data_directory, str) or not data_directory.strip()
     ):
         raise ValueError("Indiquez un dossier de données non vide.")
+    if mosaic_temp_directory is not None:
+        if not isinstance(mosaic_temp_directory, str) or not mosaic_temp_directory.strip():
+            raise ValueError("Indiquez un dossier temporaire de mosaïques non vide.")
+        path = Path(mosaic_temp_directory.strip()).expanduser()
+        if path.exists() and not path.is_dir():
+            raise ValueError(f"Le dossier temporaire de mosaïques n'est pas un dossier : {path}")
     with _CONFIG_LOCK:
         config = load_siril_settings()
         config["siril_path"] = executable.strip()
         config["siril_args"] = args
         if data_directory is not None:
             config["data_directory"] = data_directory.strip()
+        if mosaic_temp_directory is not None:
+            config["mosaic_temp_directory"] = mosaic_temp_directory.strip()
         _write_config(config)
 
 

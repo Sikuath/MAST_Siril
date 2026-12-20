@@ -6,5 +6,6 @@
         "org.siril.Siril"
     ],
     "data_directory": "/home/yoye/Astro/MAST",
+    "mosaic_temp_directory": "/home/yoye/Astro/MAST/.cache",
     "personal_palettes": {}
 }

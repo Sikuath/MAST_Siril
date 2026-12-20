@@ -9,9 +9,16 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from reproject import reproject_interp
-from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from reproject.mosaicking import find_optimal_celestial_wcs
 from scipy.ndimage import distance_transform_edt
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.mosaic_memory import (
+    MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
+    write_float32_fits,
+)
+from core.siril import get_mosaic_temp_directory
 
 
 HST_SUFFIXES = ("_drc.fits", "_drz.fits", "_flc.fits", "_flt.fits")
@@ -56,7 +63,7 @@ def get_product_type(filename):
     return None
 
 
-def load_hst_images(filename):
+def load_hst_images(filename, scratch=None):
     product_type = get_product_type(filename)
     if product_type is None:
         return [], ["Type de produit HST non pris en charge"]
@@ -117,9 +124,12 @@ def load_hst_images(filename):
                     "unit": get_header_value(primary, hdu.header, "BUNIT"),
                     "product_type": product_type,
                 }
+                image_data = np.where(valid, data, np.nan).astype(np.float32)
+                if scratch is not None:
+                    image_data = scratch.copy(image_data)
                 images.append(
                     {
-                        "data": np.where(valid, data, np.nan).astype(np.float32),
+                        "data": image_data,
                         "has_weight_map": bool(weight_hdus),
                         "wcs": wcs,
                         "metadata": metadata,
@@ -127,11 +137,13 @@ def load_hst_images(filename):
                     }
                 )
             return images, errors
+    except MosaicScratchError:
+        raise
     except Exception as error:
         return [], [str(error)]
 
 
-def discover_images(folder):
+def discover_images(folder, scratch=None):
     print("\nRecherche des images HST...")
     files = sorted(
         path
@@ -144,7 +156,7 @@ def discover_images(folder):
     ignored = []
     for index, filename in enumerate(files, 1):
         print(f"[{index}/{len(files)}] {filename.name}", end=" ", flush=True)
-        images, errors = load_hst_images(filename)
+        images, errors = load_hst_images(filename, scratch)
         if not images:
             print("-> IGNORÉ", flush=True)
         else:
@@ -181,7 +193,12 @@ def edge_weights(data):
     return np.minimum(distance / width, 1).astype(np.float32)
 
 
-def create_mosaic(images, metadata, output_folder):
+def create_mosaic(images, metadata, output_folder, temp_directory=None):
+    with MosaicScratch(temp_directory or output_folder) as scratch:
+        return _create_mosaic(images, metadata, output_folder, scratch)
+
+
+def _create_mosaic(images, metadata, output_folder, scratch):
     product_type, target, instrument, detector, filter_name, unit = metadata
     print("\n----------------------------------------")
     print(f"Cible      : {target}")
@@ -197,14 +214,11 @@ def create_mosaic(images, metadata, output_folder):
         wcs_out, shape_out = find_optimal_celestial_wcs(inputs, auto_rotate=True)
         print(f"Dimensions : {shape_out}")
         print("Reprojection et assemblage...")
-        mosaic, footprint = reproject_and_coadd(
-            inputs,
-            wcs_out,
-            shape_out=shape_out,
-            input_weights=[edge_weights(image["data"]) for image in images],
-            reproject_function=reproject_interp,
-            combine_function="mean",
-        )
+        weights = [
+            scratch.copy(edge_weights(image["data"]), dtype=np.float64)
+            for image in images
+        ]
+        mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out, weights)
 
         filename = "_".join(
             (
@@ -231,15 +245,11 @@ def create_mosaic(images, metadata, output_folder):
         header.add_history("Mosaic generated automatically by MAST_Siril.")
         header.add_history("HST edges weighted by distance to invalid pixels.")
 
-        fits.PrimaryHDU(data=mosaic.astype(np.float32), header=header).writeto(
-            output_file, overwrite=True
-        )
+        write_float32_fits(scratch, mosaic, header, output_file)
         footprint_header = header.copy()
         footprint_header["BUNIT"] = "1"
         footprint_header.add_history("Footprint is the sum of reprojected edge weights.")
-        fits.PrimaryHDU(data=footprint.astype(np.float32), header=footprint_header).writeto(
-            footprint_file, overwrite=True
-        )
+        write_float32_fits(scratch, footprint, footprint_header, footprint_file)
         print(f"Mosaïque créée : {output_file.name}")
         return True
     except Exception as error:
@@ -253,6 +263,7 @@ def main():
     )
     parser.add_argument("folder", help="Dossier contenant les images FITS HST.")
     parser.add_argument("--output", help="Dossier de sortie (facultatif).")
+    parser.add_argument("--temp-dir", help="Dossier temporaire (par défaut : configuration).")
     args = parser.parse_args()
 
     source_folder = Path(args.folder).expanduser().resolve()
@@ -273,16 +284,19 @@ def main():
     print(f"Dossier source : {source_folder}")
     print(f"Dossier sortie : {output_folder}")
 
-    groups, ignored = discover_images(source_folder)
-    print(f"\nGroupes identifiés : {len(groups)}")
-    success = 0
-    failed = 0
-    for index, (metadata, images) in enumerate(groups.items(), 1):
-        print(f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}", flush=True)
-        if create_mosaic(images, metadata, output_folder):
-            success += 1
-        else:
-            failed += 1
+    temp_directory = args.temp_dir if args.temp_dir is not None else get_mosaic_temp_directory()
+    with mosaic_temporary_directory(temp_directory) as temp_path, MosaicScratch(temp_path) as scratch:
+        print(f"Dossier temporaire : {temp_path}")
+        groups, ignored = discover_images(source_folder, scratch)
+        print(f"\nGroupes identifiés : {len(groups)}")
+        success = 0
+        failed = 0
+        for index, (metadata, images) in enumerate(groups.items(), 1):
+            print(f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}", flush=True)
+            if create_mosaic(images, metadata, output_folder, temp_path):
+                success += 1
+            else:
+                failed += 1
 
     print("\n========================================")
     print("           TRAITEMENT TERMINÉ")

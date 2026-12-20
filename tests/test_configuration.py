@@ -1,13 +1,18 @@
 import json
+import os
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
 from core.mast import DEFAULT_DOWNLOAD_DIR
-from core.siril import get_data_directory, load_siril_gui_config, save_siril_settings
+from core.siril import (
+    DEFAULT_MOSAIC_TEMP_DIRECTORY, get_data_directory, get_mosaic_temp_directory,
+    load_siril_gui_config, save_siril_settings,
+)
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -20,6 +25,10 @@ class ConfigurationTests(unittest.TestCase):
             path.chmod(0o640)
             with patch("core.siril.CONFIG_PATH", path):
                 self.assertEqual(get_data_directory(), DEFAULT_DOWNLOAD_DIR)
+                self.assertEqual(
+                    get_mosaic_temp_directory(),
+                    str(Path(DEFAULT_MOSAIC_TEMP_DIRECTORY).expanduser().resolve()),
+                )
                 save_siril_settings("/usr/bin/flatpak", ["run", "org.siril.Siril"])
                 self.assertEqual(
                     load_siril_gui_config(), ["/usr/bin/flatpak", "run", "org.siril.Siril"]
@@ -40,6 +49,7 @@ class ConfigurationTests(unittest.TestCase):
             path.write_text(json.dumps(original), encoding="utf-8")
             directory = Path(folder) / "images"
             directory.mkdir()
+            temporary = Path(folder) / "temporary"
             with patch("core.siril.CONFIG_PATH", path):
                 app = AppTest.from_file(str(root / "app.py")).run()
                 app.switch_page("ui/pages/configuration.py").run()
@@ -47,6 +57,7 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(app.text_input[1].value, "siril")
                 app.text_input[0].set_value(str(directory))
                 app.text_input[1].set_value("/usr/bin/flatpak")
+                app.text_input[2].set_value(str(temporary))
                 app.text_area[0].set_value('["run", "org.siril.Siril"]')
                 app.button[0].click().run()
                 self.assertFalse(app.exception)
@@ -56,6 +67,7 @@ class ConfigurationTests(unittest.TestCase):
                     "siril_path": "/usr/bin/flatpak",
                     "siril_args": ["run", "org.siril.Siril"],
                     "data_directory": str(directory),
+                    "mosaic_temp_directory": str(temporary),
                     "other": True,
                 })
                 for invalid in ("[", '[1]'):
@@ -64,6 +76,12 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertTrue(app.error)
                     self.assertEqual(json.loads(path.read_text()), saved)
                 app.text_area[0].set_value('["run"]')
+                for invalid in (" ", str(path)):
+                    app.text_input[2].set_value(invalid)
+                    app.button[0].click().run()
+                    self.assertTrue(app.error)
+                    self.assertEqual(json.loads(path.read_text()), saved)
+                app.text_input[2].set_value(str(temporary))
                 app.text_input[0].set_value(" ")
                 app.button[0].click().run()
                 self.assertTrue(app.error)
@@ -102,6 +120,28 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertFalse(app.exception)
                     self.assertTrue(any("dossier de données" in error.value for error in app.error))
 
+    def test_mosaic_launch_uses_saved_temporary_directory(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({"siril_path": "siril", "siril_args": []}))
+            (Path(folder) / "image_i2d.fits").touch()
+            temporary = Path(folder) / "configured-temp"
+            process = type("Process", (), {
+                "pid": os.getpid(),
+                "stdout": StringIO("MOSAIC_PROGRESS:SCAN:1:1\n"),
+                "wait": lambda self: 0,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *args: None,
+            })()
+            with patch("core.siril.CONFIG_PATH", path):
+                save_siril_settings("siril", [], folder, str(temporary))
+                app = AppTest.from_file(str(page)).run()
+                with patch("subprocess.Popen", return_value=process) as run:
+                    app.button[0].click().run()
+                self.assertEqual(run.call_args.args[0][-2:], ["--temp-dir", str(temporary)])
+                self.assertTrue(app.success)
+
     def test_page_renames_and_deletes_personal_palettes_with_confirmation(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/configuration.py"
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
@@ -120,11 +160,11 @@ class ConfigurationTests(unittest.TestCase):
                 app = AppTest.from_file(str(page)).run()
                 app.selectbox[0].select("Première").run()
                 self.assertTrue(app.button[2].disabled)
-                app.text_input[2].set_value("Deuxième")
+                app.text_input[3].set_value("Deuxième")
                 app.button[1].click().run()
                 self.assertTrue(app.error)
                 self.assertEqual(json.loads(path.read_text()), original)
-                app.text_input[2].set_value("Nouvelle")
+                app.text_input[3].set_value("Nouvelle")
                 app.button[1].click().run()
                 self.assertFalse(app.exception)
                 self.assertTrue(any("renommée" in item.value for item in app.success))

@@ -71,6 +71,9 @@ Un dossier de sortie personnalisé reçoit directement les résultats.
 Pendant le traitement, un graphique affiche l’activité CPU du processus HST :
 100 % correspond à un cœur logique ; plusieurs cœurs peuvent dépasser 100 %.
 Le GPU n’est pas mesuré.
+Les images et tableaux de travail utilisent des fichiers temporaires sur disque
+pour limiter la RAM ; configurez le dossier temporaire dans **Configuration**
+et prévoyez de l'espace libre. La RAM n'est pas strictement limitée.
 
 Lors de l'assemblage, les pixels proches des bords des zones valides ont un
 poids progressivement réduit sur 5 % du plus petit côté de l'image, avec un

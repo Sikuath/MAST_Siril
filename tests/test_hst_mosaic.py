@@ -205,7 +205,11 @@ class HSTMosaicTests(unittest.TestCase):
             )
             self.assertEqual(command[1:3], ["-u", str(expected_script)])
             self.assertEqual(command[3], str(Path(source).resolve()))
-            self.assertEqual(command[4:], ["--output", str(Path(output).resolve())])
+            from core.siril import get_mosaic_temp_directory
+            self.assertEqual(
+                command[4:],
+                ["--output", str(Path(output).resolve()), "--temp-dir", get_mosaic_temp_directory()],
+            )
             self.assertTrue(
                 any("Traitement des mosaïques terminé" in item.value for item in app.success)
             )

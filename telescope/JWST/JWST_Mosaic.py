@@ -10,8 +10,15 @@ from collections import defaultdict
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
-from reproject import reproject_interp
+from reproject.mosaicking import find_optimal_celestial_wcs
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.mosaic_memory import (
+    MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
+    write_float32_fits,
+)
+from core.siril import get_mosaic_temp_directory
 
 
 # ---------------------------------------------------------
@@ -59,7 +66,7 @@ def clean_name(value):
     return value.strip("_") or "UNKNOWN"
 
 
-def load_jwst_image(filename):
+def load_jwst_image(filename, scratch=None):
     """Charge une image JWST et vérifie son WCS."""
 
     try:
@@ -123,6 +130,8 @@ def load_jwst_image(filename):
 
             # Copie en mémoire pour fermer proprement le FITS.
             data = data.astype(np.float32)
+            if scratch is not None:
+                data = scratch.copy(data)
 
             return {
                 "data": data,
@@ -131,6 +140,8 @@ def load_jwst_image(filename):
                 "filename": filename,
             }, None
 
+    except MosaicScratchError:
+        raise
     except Exception as error:
         return None, str(error)
 
@@ -140,7 +151,7 @@ def load_jwst_image(filename):
 # ---------------------------------------------------------
 
 
-def discover_images(folder):
+def discover_images(folder, scratch=None):
 
     print("\nRecherche des images JWST...")
 
@@ -165,7 +176,7 @@ def discover_images(folder):
             flush=True,
         )
 
-        image, error = load_jwst_image(filename)
+        image, error = load_jwst_image(filename, scratch)
 
         if image is None:
             print("-> IGNORÉ", flush=True)
@@ -200,7 +211,12 @@ def discover_images(folder):
 # ---------------------------------------------------------
 
 
-def create_mosaic(images, metadata, output_folder):
+def create_mosaic(images, metadata, output_folder, temp_directory=None):
+    with MosaicScratch(temp_directory or output_folder) as scratch:
+        return _create_mosaic(images, metadata, output_folder, scratch)
+
+
+def _create_mosaic(images, metadata, output_folder, scratch):
 
     target, instrument, filter_name, exp_type, unit = metadata
 
@@ -233,13 +249,7 @@ def create_mosaic(images, metadata, output_folder):
 
         print("Reprojection et assemblage...")
 
-        mosaic, footprint = reproject_and_coadd(
-            inputs,
-            wcs_out,
-            shape_out=shape_out,
-            reproject_function=reproject_interp,
-            combine_function="mean",
-        )
+        mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out)
 
         # Construction du nom de fichier.
         filename = "_".join([
@@ -267,15 +277,8 @@ def create_mosaic(images, metadata, output_folder):
         )
 
         # Écriture des fichiers.
-        fits.PrimaryHDU(
-            data=mosaic.astype(np.float32),
-            header=header,
-        ).writeto(output_file, overwrite=True)
-
-        fits.PrimaryHDU(
-            data=footprint.astype(np.float32),
-            header=header,
-        ).writeto(footprint_file, overwrite=True)
+        write_float32_fits(scratch, mosaic, header, output_file)
+        write_float32_fits(scratch, footprint, header, footprint_file)
 
         print(f"Mosaïque créée : {output_file.name}")
 
@@ -308,6 +311,10 @@ def main():
         "--output",
         help="Dossier de sortie (facultatif)."
     )
+    parser.add_argument(
+        "--temp-dir",
+        help="Dossier temporaire (par défaut : configuration de l'application)."
+    )
 
     args = parser.parse_args()
 
@@ -332,23 +339,26 @@ def main():
     print(f"Dossier source : {source_folder}")
     print(f"Dossier sortie : {output_folder}")
 
-    groups, ignored = discover_images(source_folder)
+    temp_directory = args.temp_dir if args.temp_dir is not None else get_mosaic_temp_directory()
+    with mosaic_temporary_directory(temp_directory) as temp_path, MosaicScratch(temp_path) as scratch:
+        print(f"Dossier temporaire : {temp_path}")
+        groups, ignored = discover_images(source_folder, scratch)
 
-    print(f"\nGroupes identifiés : {len(groups)}")
+        print(f"\nGroupes identifiés : {len(groups)}")
 
-    success = 0
-    failed = 0
+        success = 0
+        failed = 0
 
-    for index, (metadata, images) in enumerate(groups.items(), 1):
-        print(
-            f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}",
-            flush=True,
-        )
+        for index, (metadata, images) in enumerate(groups.items(), 1):
+            print(
+                f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}",
+                flush=True,
+            )
 
-        if create_mosaic(images, metadata, output_folder):
-            success += 1
-        else:
-            failed += 1
+            if create_mosaic(images, metadata, output_folder, temp_path):
+                success += 1
+            else:
+                failed += 1
 
     print("\n========================================")
     print("           TRAITEMENT TERMINÉ")

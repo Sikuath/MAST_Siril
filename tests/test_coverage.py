@@ -590,6 +590,53 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(set(proposals["Observation"]), {"3", "4"})
         self.assertEqual(proposals["Télécharger"].tolist(), [False, False])
 
+    def test_select_all_candidates_and_reset_preserve_other_observations(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F090W", "POLYGON 0.5 0 2 0 2 1 0.5 1"),
+            observation("3", "F090W", "POLYGON 1.5 0 2.5 0 2.5 1 1.5 1"),
+            observation("4", "F090W", "POLYGON 1.5 0 3 0 3 1 1.5 1"),
+            observation("5", "F090W", ""),
+        ]
+        app.session_state["selected_observation_ids"] = ["1", "2"]
+        app.session_state["mosaic_candidates"] = True
+        app.session_state["products"] = [{"productFilename": "old.fits"}]
+        app.session_state["products_selection_context"] = (("1", "2"), "1")
+        app.run()
+
+        next(
+            button for button in app.button
+            if button.label == "Sélectionner toutes les candidates"
+        ).click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3", "4"])
+        self.assertEqual(set(app.session_state["mosaic_extension_ids"]), {"3", "4"})
+        self.assertEqual(app.session_state["products"], [])
+        component = app.get("component_instance")[0]
+        self.assertEqual(json.loads(component.proto.json_args)["selected_ids"], ["1", "2", "3", "4"])
+        frame = next(item for item in app.dataframe if "Extension (%)" in item.value)
+        self.assertTrue(frame.value["Télécharger"].all())
+
+        row = int(frame.value.index[frame.value["Observation"] == "3"][0])
+        app.session_state[frame.key] = {
+            "edited_rows": {row: {"Télécharger": False}}, "added_rows": [], "deleted_rows": [],
+        }
+        app.run()
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "4"])
+        self.assertEqual(app.session_state["mosaic_rejected_candidate_ids"], ["3"])
+        next(
+            button for button in app.button
+            if button.label == "Sélectionner toutes les candidates"
+        ).click().run()
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3", "4"])
+        self.assertEqual(app.session_state["mosaic_rejected_candidate_ids"], [])
+        next(button for button in app.button if button.label == "Réinitialiser les candidates").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2"])
+        self.assertEqual(app.session_state["mosaic_extension_ids"], [])
+
     def test_candidate_checkbox_rejects_two_candidates_with_the_same_other_filter(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
         app = AppTest.from_file(str(page))

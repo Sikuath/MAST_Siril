@@ -13,6 +13,14 @@ from streamlit.testing.v1 import AppTest
 
 
 class MosaicPageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.temp_directory = str(Path(temporary.name) / "mosaic-work")
+        mock = patch("core.siril.get_mosaic_temp_directory", return_value=self.temp_directory)
+        mock.start()
+        self.addCleanup(mock.stop)
+
     def test_script_prints_final_report_without_creating_report_file(self):
         script = (
             Path(__file__).resolve().parents[1]
@@ -25,7 +33,7 @@ class MosaicPageTests(unittest.TestCase):
             invalid_file = source / "invalid_i2d.fits"
             invalid_file.write_bytes(b"not a FITS file")
             result = subprocess.run(
-                [sys.executable, str(script), str(source)],
+                [sys.executable, str(script), str(source), "--temp-dir", self.temp_directory],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -97,7 +105,9 @@ class MosaicPageTests(unittest.TestCase):
             )
             self.assertEqual(command[1:3], ["-u", str(expected_script)])
             self.assertEqual(command[3], str(Path(source).resolve()))
-            self.assertEqual(command[4:], ["--output", str(Path(output).resolve())])
+            self.assertEqual(
+                command[4:], ["--output", str(Path(output).resolve()), "--temp-dir", self.temp_directory]
+            )
             self.assertEqual(run.call_args.kwargs["stdout"], subprocess.PIPE)
             self.assertEqual(run.call_args.kwargs["stderr"], subprocess.STDOUT)
             self.assertTrue(
@@ -153,7 +163,9 @@ class MosaicPageTests(unittest.TestCase):
             )
             self.assertEqual(command[1:3], ["-u", str(script)])
             self.assertEqual(command[3], str(Path(source).resolve()))
-            self.assertEqual(command[4:], ["--output", str(Path(output).resolve())])
+            self.assertEqual(
+                command[4:], ["--output", str(Path(output).resolve()), "--temp-dir", self.temp_directory]
+            )
             self.assertTrue(any("Activité CPU — ROMAN" in item.value for item in app.markdown))
             self.assertTrue(app.success)
             self.assertFalse(app.exception)
@@ -200,7 +212,9 @@ class MosaicPageTests(unittest.TestCase):
                     run.assert_called_once()
                     command = run.call_args.args[0]
                     self.assertEqual(Path(command[2]).name, f"{telescope}_Mosaic.py")
-                    self.assertEqual(command[4:], ["--output", str(Path(output))])
+                    self.assertEqual(
+                        command[4:], ["--output", str(Path(output)), "--temp-dir", self.temp_directory]
+                    )
                     self.assertTrue(app.success)
                     self.assertFalse(app.exception)
 

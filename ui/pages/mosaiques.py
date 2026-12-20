@@ -13,7 +13,7 @@ import psutil
 import streamlit as st
 from astropy.io import fits
 
-from core.siril import get_data_directory
+from core.siril import get_data_directory, get_mosaic_temp_directory
 
 
 TELESCOPE_DIR = Path(__file__).resolve().parents[2] / "telescope"
@@ -73,6 +73,7 @@ def run_mosaic(
     command = [sys.executable, "-u", str(MOSAIC_SCRIPTS[telescope]), str(source)]
     if output_folder:
         command.extend(["--output", str(Path(output_folder).expanduser().resolve())])
+    command.extend(["--temp-dir", get_mosaic_temp_directory()])
 
     with subprocess.Popen(
         command,
