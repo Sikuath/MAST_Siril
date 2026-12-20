@@ -1,48 +1,50 @@
 # ROMAN
 
-> Guide pratique pour rechercher, sélectionner et télécharger les produits du télescope James Webb dans MAST, en vue de leur assemblage et de leur recomposition multibande avec MAST_Siril.
+> Guide pratique pour rechercher, sélectionner et télécharger les produits du télescope spatial Nancy Grace Roman dans MAST, en vue de leur assemblage et de leur recomposition multibande avec MAST_Siril.
 
 # Guide officiel
 
-https://archive.stsci.edu/missions-and-data/roman
+https://roman-docs.stsci.edu/
 
 ## Rechercher les bons fichiers
 
-Dans **Recherche MAST**, sélectionnez Roman, recherchez une cible et cochez
-les observations d'imagerie, puis chargez leurs produits. L'application propose
-les images scientifiques WFI calibrées `_cal.asdf` et les mosaïques
-`_coadd.asdf` disponibles, ainsi que les images FITS déjà prises en charge.
-Le catalogue des filtres WFI d'imagerie reconnaît F062, F087, F106, F129,
-F146, F158, F184 et F213. Ce sont des bandes photométriques larges ; aucune
-cible chimique dédiée ne leur est attribuée dans le catalogue.
-Lorsque l'observation fournit directement le lien vers une image ASDF, seule
-cette image principale est proposée et sa taille peut être inconnue avant le
-téléchargement.
-Les produits ASDF non calibrés et les cartes de segmentation ne sont pas
-retenus. Vérifiez la sélection avant le téléchargement.
+1. Dans **Recherche MAST**, choisissez **Roman**, saisissez une cible ou des
+   coordonnées, puis lancez la recherche.
+2. Cochez les observations d'imagerie voulues et chargez leurs produits.
 
-La taille annoncée par MAST et la signature ASDF sont contrôlées ; cette
-vérification ne valide pas le contenu scientifique. Chaque image ASDF est
-ensuite convertie automatiquement en FITS dans le même dossier, sans supprimer
-l'original. Les conversions sont effectuées une à une, y compris pendant un
-téléchargement parallèle. Un échec est signalé et l'ASDF reste disponible.
+Privilégier l'instrument WFI.
+Sélectionner des fichiers avec 3 filtres différents.
 
-Le FITS contient l'image scientifique dans son extension principale, ses
-unités et les métadonnées d'instrument et de filtre disponibles. Le WCS Roman
-est approché en FITS : une grille de contrôle doit présenter une erreur
-inférieure ou égale à 0,1 pixel, mesurée dans les coordonnées FITS. Cette
-mesure échantillonnée n'est pas une garantie pour chaque pixel. L'erreur
-maximale mesurée figure dans `GWERRPX`. Les tableaux de qualité et
-d'incertitude ne sont pas transférés : conservez l'ASDF pour les analyses
-scientifiques. La conversion ne modifie pas les valeurs de l'image.
+Le catalogue reconnaît les filtres larges du WFI : F062, F087, F106, F129,
+F146, F158, F184 et F213. Ils ne sont associés à aucune cible chimique dédiée.
+Les fichiers Grism, Prism et Dark ne sont pas retenus.
 
-Un FITS existant n'est jamais écrasé ; s'il provient déjà de la même conversion
-et que ses sommes de contrôle sont valides, il est réutilisé. Il faut prévoir
-de l'espace disque pour les deux fichiers. Les FITS produits peuvent être
-ouverts dans Siril et assemblés dans la page **Mosaïques**. Siril peut
-normaliser les valeurs à l'ouverture ;
-ses statistiques peuvent afficher `nan` pour les images contenant des pixels
-sans données.
+## Images scientifiques ASDF et FITS disponibles
+
+3. Chargez les produits. L'application propose les images WFI calibrées
+   `_cal.asdf`, les mosaïques `_coadd.asdf` et les images FITS déjà prises en
+   charge. Lorsque l'observation fournit directement le lien vers une image
+   principale, seule cette image est proposée et sa taille peut être inconnue
+   avant le téléchargement.
+4. Vérifiez la sélection avant le téléchargement. Les produits ASDF non
+   calibrés et les cartes de segmentation ne sont pas retenus.
+
+La taille annoncée par MAST et la signature ASDF sont vérifiées ; cette
+vérification ne garantit pas la qualité scientifique du contenu. Chaque ASDF
+calibré ou mosaïque sélectionné est ensuite converti automatiquement en FITS
+dans le même dossier, sans supprimer l'original. Les conversions sont réalisées
+une à une, y compris pendant un téléchargement parallèle.
+
+Le FITS contient l'image scientifique dans son extension principale, ses unités
+et les métadonnées disponibles de l'instrument et du filtre. Le WCS Roman est
+approché : il doit présenter une erreur inférieure ou égale à 0,1 pixel sur une
+grille de contrôle dans les coordonnées FITS. Les tableaux de qualité et
+d'incertitude ne sont pas transférés ; conservez l'ASDF pour une analyse
+scientifique détaillée.
+
+Un FITS existant n'est pas écrasé. S'il provient déjà de la même conversion
+et que ses sommes de contrôle sont valides, il est réutilisé. Prévoyez
+l'espace disque nécessaire pour conserver à la fois l'ASDF et le FITS.
 
 Pour convertir manuellement un fichier déjà téléchargé depuis la racine du
 projet :
@@ -53,17 +55,35 @@ python telescope/ROMAN/convert_ROMAN.py chemin/image_cal.asdf
 
 ## Créer des mosaïques
 
-Dans **Mosaïques**, sélectionnez le dossier contenant les fichiers Roman
-convertis. La détection reconnaît uniquement les FITS `_cal.fits` et
-`_coadd.fits` marqués `ROMCONV` et `TELESCOP=ROMAN` par le convertisseur de
-l’application. Les images sont regroupées séparément par type de produit,
-cible (ou identifiant du produit si la cible manque), instrument, détecteur,
-filtre et unité. Les sorties et cartes d’empreinte sont enregistrées par défaut
-dans `MOSAICS_ROMAN`.
+- Dans **Mosaïques**, indiquez le dossier contenant les fichiers Roman
+  convertis et, au besoin, un dossier de sortie. Si des images HST ou JWST sont
+  aussi détectées, sélectionnez Roman avant de lancer le traitement ; sinon,
+  il démarre automatiquement.
+- L'application accepte récursivement les produits `_cal.fits` et
+  `_coadd.fits` identifiés par `ROMCONV=True` et `TELESCOP=ROMAN`. Les images
+  sont regroupées par type de produit, cible, instrument, filtre et unité,
+  y compris entre détecteurs WFI.
+- Les sorties et leurs cartes d'empreinte sont enregistrées par défaut dans
+  `MOSAICS_ROMAN`. Un dossier de sortie personnalisé reçoit directement les
+  résultats.
 
-Les produits `_coadd` de MAST sont déjà des mosaïques Roman. Ils peuvent être
-réassemblés entre eux, mais restent toujours séparés des expositions `_cal`.
-Les fichiers d’autres formats ou non convertis sont ignorés.
+Avant l'assemblage, chaque image en `DN/s` est convertie en `MJy/sr` avec son
+facteur photométrique Roman enregistré dans l'ASDF d'origine. Celui-ci doit
+rester à côté du FITS et correspondre à la conversion. Si la calibration ou
+l'ASDF manque ou est invalide, le groupe échoue explicitement. Les images déjà
+en `MJy/sr` ne sont pas recalibrées.
+
+Les produits `_coadd` sont déjà des mosaïques Roman. Ils peuvent être assemblés
+entre eux, mais restent séparés des expositions `_cal`. Les fichiers d'autres
+formats ou non convertis sont ignorés. Les fonds ne sont pas raccordés : des
+écarts peuvent rester visibles.
+
+## Créer des palettes
+
+- Dans **Recomposition et palettes**, sélectionnez trois mosaïques dans
+  l'ordre des longueurs d'onde courte, moyenne et longue, alignez-les puis
+  enregistrez les couches FITS. Les palettes produisent une image en fausses
+  couleurs.
 
 Les observations de mise en service peuvent présenter des limitations :
 consultez le [guide MAST Roman](https://outerspace.stsci.edu/spaces/Roman/pages/473858394/Quick+Start+Guide)

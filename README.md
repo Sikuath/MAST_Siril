@@ -241,8 +241,12 @@ mosaïques JWST.
 
 Roman prend en charge les FITS `_cal.fits` et `_coadd.fits` produits par le
 convertisseur de l’application, identifiés par `ROMCONV` et `TELESCOP=ROMAN`.
-Ils sont regroupés séparément par produit, cible (ou identifiant du produit
-si la cible manque), instrument, détecteur, filtre et unité. Les produits
+Ils sont regroupés par produit, cible, instrument, filtre et unité, même entre
+détecteurs WFI. Si la cible manque dans l'en-tête, le dossier de téléchargement
+de la cible est utilisé ou, à défaut, l'identifiant du produit. Avant
+assemblage, les images en `DN/s` sont converties en `MJy/sr` avec le facteur
+photométrique de leur ASDF d'origine, qui doit rester à côté du FITS ; les
+fonds ne sont pas raccordés. Les produits
 `_coadd` de MAST sont déjà des mosaïques ; ils peuvent être réassemblés entre
 eux, mais jamais avec les expositions `_cal`. Les sorties et cartes d’empreinte
 sont enregistrées dans `MOSAICS_ROMAN` par défaut. Les FITS qui ne portent pas

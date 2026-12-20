@@ -615,8 +615,9 @@ def cibles_filtre(telescope, instrument, nom, detecteur=""):
             "NRCALONG", "NRCBLONG", "NRCA5", "NRCB5",
         }:
             canaux = {"LW": canaux["LW"]}
-        elif telescope == "ROMAN" and instrument == "WFI" and re.fullmatch(
-            r"(?:WFI|SCA)(?:0[1-9]|1[0-8])", detecteur
+        elif telescope == "ROMAN" and instrument == "WFI" and (
+            detecteur == "MULTIPLE"
+            or re.fullmatch(r"(?:WFI|SCA)(?:0[1-9]|1[0-8])", detecteur)
         ):
             canaux = {"WFI": canaux["WFI"]}
         else:

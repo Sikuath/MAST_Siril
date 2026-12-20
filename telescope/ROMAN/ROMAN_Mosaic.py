@@ -7,10 +7,17 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import roman_datamodels
 from astropy.io import fits
 from astropy.wcs import WCS
 from reproject import reproject_interp
 from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from roman_datamodels.datamodels import ImageModel
+
+if __package__:
+    from .convert_ROMAN import _science_unit, _source_digest, _source_identity
+else:
+    from convert_ROMAN import _science_unit, _source_digest, _source_identity
 
 
 ROMAN_SUFFIXES = ("_cal.fits", "_coadd.fits")
@@ -38,6 +45,8 @@ def get_product_type(filename):
 
 
 def _fallback_target(filename, product_type):
+    if filename.parent.parent.name.upper() == "ROMAN":
+        return filename.parent.parent.parent.name
     parts = filename.stem.split("_")
     if product_type == "coadd" and len(parts) >= 3:
         return "_".join(parts[:3])
@@ -90,6 +99,7 @@ def load_roman_image(filename):
                 "wcs": wcs,
                 "metadata": metadata,
                 "filename": filename,
+                "asdf_digest": header.get("ASDFSHA"),
             }, None
     except Exception as error:
         return None, str(error)
@@ -118,7 +128,6 @@ def discover_images(folder):
                 metadata["product_type"],
                 metadata["target"],
                 metadata["instrument"],
-                metadata["detector"],
                 metadata["filter"],
                 metadata["unit"],
             )
@@ -128,18 +137,58 @@ def discover_images(folder):
     return groups, ignored
 
 
+def photometric_factor(image):
+    source = image["filename"].with_suffix(".asdf")
+    digest = image["asdf_digest"]
+    if not digest or not source.is_file():
+        raise ValueError(f"ASDF d'origine ou empreinte manquante pour {image['filename'].name}.")
+    identity = _source_identity(source)
+    if _source_digest(source, None) != digest or _source_identity(source) != identity:
+        raise ValueError(f"ASDF modifié ou différent du FITS : {source.name}.")
+    with roman_datamodels.open(source) as model:
+        if not isinstance(model, ImageModel) or _science_unit(model) != "DN/s":
+            raise ValueError(f"Unité ASDF incompatible avec le FITS : {source.name}.")
+        steps = model.meta.get("cal_step") or {}
+        if str(steps.get("photom") or "").upper() != "COMPLETE":
+            raise ValueError(f"Calibration photométrique non effectuée : {source.name}.")
+        photometry = model.meta.get("photometry") or {}
+        try:
+            factor = float(photometry.get("conversion_megajanskys"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Facteur photométrique absent ou invalide : {source.name}.") from exc
+        if not np.isfinite(factor) or factor <= 0:
+            raise ValueError(f"Facteur photométrique absent ou invalide : {source.name}.")
+    if _source_identity(source) != identity:
+        raise ValueError(f"ASDF modifié pendant sa lecture : {source.name}.")
+    return factor
+
+
 def create_mosaic(images, metadata, output_folder):
-    product_type, target, instrument, detector, filter_name, unit = metadata
+    product_type, target, instrument, filter_name, unit = metadata
+    detectors = sorted({image["metadata"]["detector"] for image in images})
+    detector = detectors[0] if len(detectors) == 1 else "MULTIPLE"
     print("\n----------------------------------------")
     print(f"Cible      : {target}")
-    print(f"Instrument : {instrument} / {detector}")
+    print(f"Instrument : {instrument} / {', '.join(detectors)}")
     print(f"Filtre     : {filter_name}")
     print(f"Produit    : _{product_type}")
     print(f"Images     : {len(images)}")
     print("----------------------------------------")
-
-    inputs = [(image["data"], image["wcs"]) for image in images]
     try:
+        factors = []
+        if unit.upper() == "DN/S":
+            print("Calibration photométrique des tuiles en MJy/sr...")
+            factors = [photometric_factor(image) for image in images]
+            inputs = [
+                (image["data"] * factor, image["wcs"])
+                for image, factor in zip(images, factors)
+            ]
+            output_unit = "MJy/sr"
+        elif unit.upper() == "MJY/SR":
+            inputs = [(image["data"], image["wcs"]) for image in images]
+            output_unit = "MJy/sr"
+        else:
+            raise ValueError(f"Unité Roman non prise en charge : {unit}.")
         print("Calcul de la grille céleste commune...")
         wcs_out, shape_out = find_optimal_celestial_wcs(inputs, auto_rotate=True)
         print(f"Dimensions : {shape_out}")
@@ -156,9 +205,8 @@ def create_mosaic(images, metadata, output_folder):
             (
                 clean_name(target),
                 clean_name(instrument),
-                clean_name(detector),
                 clean_name(filter_name),
-                clean_name(unit),
+                clean_name(output_unit),
                 product_type,
                 "mosaic",
             )
@@ -171,9 +219,14 @@ def create_mosaic(images, metadata, output_folder):
         header["INSTRUME"] = instrument
         header["DETECTOR"] = detector
         header["FILTER"] = filter_name
-        header["BUNIT"] = unit
+        header["BUNIT"] = output_unit
         header["PRODTYPE"] = product_type
         header["NCOMBINE"] = len(images)
+        header.add_history(f"Roman detectors: {', '.join(detectors)}")
+        if factors:
+            header.add_history("Roman photometric calibration DN/s to MJy/sr; no sky matching.")
+            for image, factor in zip(images, factors):
+                header.add_history(f"PHOTMJSR {image['filename'].name}: {factor:.12g}")
         header.add_history("Mosaic generated automatically by MAST_Siril.")
 
         fits.PrimaryHDU(data=mosaic.astype(np.float32), header=header).writeto(

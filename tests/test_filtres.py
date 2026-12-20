@@ -35,6 +35,7 @@ class FilterCatalogueTests(unittest.TestCase):
         self.assertEqual(cibles_filtre("JWST", "NIRCAM", "F200W"), ())
         self.assertEqual(cibles_filtre("ROMAN", "WFI", "F062", "WFI01"), ())
         self.assertEqual(cibles_filtre("ROMAN", "WFI", "F146", "SCA18"), ())
+        self.assertEqual(cibles_filtre("ROMAN", "WFI", "F062", "MULTIPLE"), ())
         self.assertIsNone(cibles_filtre("ROMAN", "WFI", "GRISM", "WFI01"))
         self.assertIsNone(cibles_filtre("ROMAN", "WFI", "F062", "WFI19"))
 

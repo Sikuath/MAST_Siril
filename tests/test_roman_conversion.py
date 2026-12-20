@@ -9,29 +9,105 @@ import numpy as np
 import roman_datamodels
 from astropy.io import fits
 from astropy.wcs import WCS
+from reproject import reproject_interp
 from roman_datamodels import _stnode, datamodels
 
 from core.downloads import DownloadJob
 from core.mast import DownloadCancelled
 from telescope.ROMAN.convert_ROMAN import convert_roman_asdf
+from telescope.ROMAN.ROMAN_Mosaic import create_mosaic, discover_images, load_roman_image, photometric_factor
 
 
-def write_roman_image(path, mosaic=False, flux=None):
+def write_roman_image(path, mosaic=False, flux=None, photometric_factor=None, scale=1, offset=0):
     model_type = datamodels.MosaicModel if mosaic else datamodels.ImageModel
     step_type = _stnode.L3CalStep if mosaic else _stnode.L2CalStep
     model = model_type.create_fake_data(shape=(32, 32))
     model.meta["cal_step"] = step_type.create_fake_data()
     model.meta.cal_step["flux"] = flux or ("COMPLETE" if mosaic else "INCOMPLETE")
+    if photometric_factor is not None:
+        model.meta.cal_step["photom"] = "COMPLETE"
+        model.meta.photometry["conversion_megajanskys"] = photometric_factor
     if not mosaic:
         model.meta.cal_step["dark_decay"] = "INCOMPLETE"
         model.meta.cal_step["wfi18_transient"] = "INCOMPLETE"
-    model.data[:] = np.arange(32 * 32, dtype=np.float32).reshape((32, 32))
+    model.data[:] = np.arange(32 * 32, dtype=np.float32).reshape((32, 32)) * scale + offset
     model.data[4, 5] = np.nan
     model.to_asdf(path)
     model.close()
 
 
 class RomanConversionTests(unittest.TestCase):
+    def test_mosaic_calibrates_existing_fits_using_original_asdf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            for name, factor, scale, offset in (("r2026_first", 2.0, 1, 0), ("r2026_second", 1.0, 2, 8)):
+                asdf = source / f"{name}_cal.asdf"
+                write_roman_image(asdf, photometric_factor=factor, scale=scale, offset=offset)
+                convert_roman_asdf(asdf)
+            output = source / "output"
+            output.mkdir()
+            groups, ignored = discover_images(source)
+            self.assertEqual(ignored, [])
+            metadata, images = next(iter(groups.items()))
+            original = images[0]["data"].copy()
+            self.assertTrue(create_mosaic(images, metadata, output))
+            mosaic_path = next(output.glob("*_mosaic.fits"))
+            with fits.open(mosaic_path) as hdul:
+                self.assertEqual(hdul[0].header["BUNIT"], "MJy/sr")
+                self.assertEqual(hdul[0].header["NCOMBINE"], 2)
+                self.assertTrue(any("no sky matching" in line for line in hdul[0].header["HISTORY"]))
+                expected, footprint = reproject_interp(
+                    (original * 2 + 4, images[0]["wcs"]),
+                    WCS(hdul[0].header), shape_out=hdul[0].data.shape,
+                )
+                valid = (footprint > 0) & np.isfinite(expected)
+                self.assertTrue(valid.any())
+                np.testing.assert_allclose(hdul[0].data[valid], expected[valid], atol=0.01)
+            np.testing.assert_array_equal(images[0]["data"], original)
+            with fits.open(source / "r2026_first_cal.fits") as hdul:
+                np.testing.assert_array_equal(hdul[0].data, original)
+                self.assertEqual(hdul[0].header["BUNIT"], "DN/s")
+
+    def test_mosaic_refuses_missing_invalid_or_changed_calibration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "image_cal.asdf"
+            write_roman_image(source, photometric_factor=2.0)
+            output = convert_roman_asdf(source)
+            image, error = load_roman_image(output)
+            self.assertIsNone(error)
+            self.assertEqual(photometric_factor(image), 2.0)
+            with source.open("ab") as stream:
+                stream.write(b"changed")
+            with self.assertRaisesRegex(ValueError, "modifié ou différent"):
+                photometric_factor(image)
+            image["asdf_digest"] = None
+            with self.assertRaisesRegex(ValueError, "empreinte manquante"):
+                photometric_factor(image)
+            image["asdf_digest"] = "not-used"
+            image["filename"] = Path(folder) / "missing_cal.fits"
+            with self.assertRaisesRegex(ValueError, "ASDF d'origine"):
+                photometric_factor(image)
+
+            other = Path(folder) / "invalid_cal.asdf"
+            write_roman_image(other, photometric_factor=-1.0)
+            converted = convert_roman_asdf(other)
+            image, error = load_roman_image(converted)
+            self.assertIsNone(error)
+            with self.assertRaisesRegex(ValueError, "Facteur photométrique"):
+                photometric_factor(image)
+            output_dir = Path(folder) / "output"
+            output_dir.mkdir()
+            self.assertFalse(create_mosaic([image], ("cal", "cible", "WFI", "F062", "DN/s"), output_dir))
+            self.assertFalse(list(output_dir.iterdir()))
+
+            other = Path(folder) / "incomplete_cal.asdf"
+            write_roman_image(other)
+            converted = convert_roman_asdf(other)
+            image, error = load_roman_image(converted)
+            self.assertIsNone(error)
+            with self.assertRaisesRegex(ValueError, "Calibration photométrique non effectuée"):
+                photometric_factor(image)
+
     def test_science_and_wcs_are_converted_for_image_and_mosaic(self):
         for suffix, mosaic, unit in (
             ("_cal.asdf", False, "DN/s"),
