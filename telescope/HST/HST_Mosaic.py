@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 
 import argparse
+import gzip
 import re
 import sys
+import tempfile
 from collections import defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
+from astropy.wcs.utils import pixel_to_pixel
 from reproject.mosaicking import find_optimal_celestial_wcs
 from scipy.ndimage import distance_transform_edt
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core.mosaic_memory import (
-    MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
-    write_float32_fits,
+    BLOCK_SIZE, MosaicScratch, MosaicScratchError, coadd_on_disk, image_blocks,
+    mosaic_temporary_directory, write_float32_fits,
 )
-from core.siril import get_mosaic_temp_directory
+from core.siril import get_mosaic_compute_mode, get_mosaic_temp_directory
 
 
 HST_SUFFIXES = ("_drc.fits", "_drz.fits", "_flc.fits", "_flt.fits")
@@ -69,10 +73,35 @@ def load_hst_images(filename, scratch=None):
         return [], ["Type de produit HST non pris en charge"]
 
     try:
-        with fits.open(filename, memmap=False) as hdul:
+        with ExitStack() as stack:
+            source = filename
+            if filename.name.lower().endswith(".gz"):
+                try:
+                    source = stack.enter_context(
+                        tempfile.TemporaryFile(dir=scratch.directory if scratch else None)
+                    )
+                except OSError as exc:
+                    raise MosaicScratchError(f"Impossible de créer le FITS temporaire HST : {exc}") from exc
+                with gzip.open(filename, "rb") as compressed:
+                    while block := compressed.read(4 * 1024**2):
+                        try:
+                            source.write(block)
+                        except OSError as exc:
+                            raise MosaicScratchError(f"Impossible d'écrire le FITS temporaire HST : {exc}") from exc
+                try:
+                    source.seek(0)
+                except OSError as exc:
+                    raise MosaicScratchError(f"Impossible d'écrire le FITS temporaire HST : {exc}") from exc
+            hdul = stack.enter_context(
+                fits.open(
+                    source,
+                    mode="update" if filename.name.lower().endswith(".gz") else "readonly",
+                    memmap=True,
+                )
+            )
             primary = hdul[0].header
             science_hdus = [hdu for hdu in hdul if hdu.name.upper() == "SCI"]
-            if not science_hdus and hdul[0].data is not None:
+            if not science_hdus and hdul[0].shape:
                 science_hdus = [hdul[0]]
             if not science_hdus:
                 return [], ["Aucune extension scientifique SCI"]
@@ -80,19 +109,19 @@ def load_hst_images(filename, scratch=None):
             images = []
             errors = []
             for hdu in science_hdus:
-                if hdu.data is None:
+                shape = hdu.shape
+                if not shape or any(size == 0 for size in shape):
                     errors.append("Aucune donnée scientifique")
                     continue
-                data = np.asarray(hdu.data)
-                if data.ndim != 2:
-                    errors.append(f"Image non 2D ({data.ndim} dimensions)")
+                if len(shape) != 2:
+                    errors.append(f"Image non 2D ({len(shape)} dimensions)")
                     continue
 
                 wcs = WCS(hdu.header).celestial
                 if not wcs.has_celestial or wcs.pixel_n_dim != 2:
                     errors.append("WCS céleste absent ou incompatible avec une image 2D")
                     continue
-                if not np.any(np.isfinite(data)):
+                if not any(np.any(np.isfinite(hdu.section[region])) for region in image_blocks(shape)):
                     errors.append("Image vide ou valeurs invalides")
                     continue
 
@@ -105,14 +134,20 @@ def load_hst_images(filename, scratch=None):
                 if len(weight_hdus) > 1:
                     errors.append(f"Plusieurs extensions WHT pour SCI {version}")
                     continue
-                valid = np.isfinite(data)
+                weight_hdu = None
                 if weight_hdus:
-                    weight_data = weight_hdus[0].data
-                    if weight_data is None or weight_data.shape != data.shape:
+                    weight_hdu = weight_hdus[0]
+                    if weight_hdu.shape != shape:
                         errors.append(f"Extension WHT incompatible avec SCI {version}")
                         continue
-                    valid &= np.isfinite(weight_data) & (weight_data > 0)
-                    if not np.any(valid):
+                    has_valid_weight = False
+                    for region in image_blocks(shape):
+                        data = hdu.section[region]
+                        weights = weight_hdu.section[region]
+                        if np.any(np.isfinite(data) & np.isfinite(weights) & (weights > 0)):
+                            has_valid_weight = True
+                            break
+                    if not has_valid_weight:
                         errors.append(f"Aucun pixel valide dans WHT pour SCI {version}")
                         continue
 
@@ -124,9 +159,14 @@ def load_hst_images(filename, scratch=None):
                     "unit": get_header_value(primary, hdu.header, "BUNIT"),
                     "product_type": product_type,
                 }
-                image_data = np.where(valid, data, np.nan).astype(np.float32)
-                if scratch is not None:
-                    image_data = scratch.copy(image_data)
+                image_data = scratch.array(shape, np.float32) if scratch else np.empty(shape, np.float32)
+                for region in image_blocks(shape):
+                    data = hdu.section[region]
+                    valid = np.isfinite(data)
+                    if weight_hdu is not None:
+                        weights = weight_hdu.section[region]
+                        valid &= np.isfinite(weights) & (weights > 0)
+                    image_data[region] = np.where(valid, data, np.nan)
                 images.append(
                     {
                         "data": image_data,
@@ -193,12 +233,81 @@ def edge_weights(data):
     return np.minimum(distance / width, 1).astype(np.float32)
 
 
-def create_mosaic(images, metadata, output_folder, temp_directory=None):
+def edge_weights_on_disk(data, scratch, gpu_weights=None):
+    width = max(1, min(256, round(min(data.shape) * 0.05)))
+    size = gpu_weights.block_size(width) if gpu_weights else BLOCK_SIZE[0]
+    weights = scratch.array(data.shape, np.float64)
+    for region in image_blocks(data.shape, (size, size)):
+        window = tuple(
+            slice(max(0, part.start - width), min(length, part.stop + width))
+            for part, length in zip(region, data.shape)
+        )
+        block = data[window]
+        if gpu_weights:
+            local = gpu_weights.calculate(block, width)
+        else:
+            distance = distance_transform_edt(np.pad(np.isfinite(block), 1))[1:-1, 1:-1]
+            local = np.minimum(distance / width, 1).astype(np.float32)
+        inner = tuple(
+            slice(part.start - source.start, part.stop - source.start)
+            for part, source in zip(region, window)
+        )
+        weights[region] = local[inner]
+    return weights
+
+
+def _projected_bounds(data, wcs_in, wcs_out, shape):
+    height, width = data.shape
+    xs = np.linspace(-0.5, width - 0.5, 11)
+    ys = np.linspace(-0.5, height - 0.5, 11)
+    x = np.concatenate((xs, xs, np.full(11, -0.5), np.full(11, width - 0.5)))
+    y = np.concatenate((np.full(11, -0.5), np.full(11, height - 0.5), ys, ys))
+    out_x, out_y = pixel_to_pixel(wcs_in, wcs_out, x, y)
+    if not np.all(np.isfinite(out_x)) or not np.all(np.isfinite(out_y)):
+        return (0, shape[0], 0, shape[1])
+    return (
+        max(0, int(np.floor(out_y.min() + 0.5))),
+        min(shape[0], int(np.ceil(out_y.max() + 0.5))),
+        max(0, int(np.floor(out_x.min() + 0.5))),
+        min(shape[1], int(np.ceil(out_x.max() + 0.5))),
+    )
+
+
+def coadd_hst_gpu(scratch, inputs, weights, wcs_out, shape, gpu, gpu_weights):
+    mosaic = scratch.array(shape, np.float64)
+    footprint = scratch.array(shape, np.float64)
+    bounds = [_projected_bounds(data, wcs, wcs_out, shape) for data, wcs in inputs]
+    size = gpu_weights.mosaic_block_size()
+    for region in image_blocks(shape, (size, size)):
+        tile_shape = tuple(part.stop - part.start for part in region)
+        buffers = gpu_weights.create_mosaic_tile(tile_shape)
+        for (data, wcs), weight, (top, bottom, left, right) in zip(inputs, weights, bounds):
+            y0, y1 = max(top, region[0].start), min(bottom, region[0].stop)
+            x0, x1 = max(left, region[1].start), min(right, region[1].stop)
+            if y0 >= y1 or x0 >= x1:
+                continue
+            output_region = (slice(y0, y1), slice(x0, x1))
+            local = (slice(y0 - region[0].start, y1 - region[0].start),
+                     slice(x0 - region[1].start, x1 - region[1].start))
+            tile_wcs = wcs_out[output_region]
+            tile_size = (y1 - y0, x1 - x0)
+            science = gpu.reproject((data, wcs), tile_wcs, tile_size, return_footprint=False)
+            projected_weight = gpu.reproject(
+                (weight, wcs), tile_wcs, tile_size, return_footprint=False
+            )
+            gpu_weights.accumulate_mosaic(buffers, tile_shape, local, science, projected_weight)
+        total, coverage = gpu_weights.finish_mosaic(buffers, tile_shape)
+        mosaic[region] = total
+        footprint[region] = coverage
+    return mosaic, footprint
+
+
+def create_mosaic(images, metadata, output_folder, temp_directory=None, gpu=None, gpu_weights=None):
     with MosaicScratch(temp_directory or output_folder) as scratch:
-        return _create_mosaic(images, metadata, output_folder, scratch)
+        return _create_mosaic(images, metadata, output_folder, scratch, gpu, gpu_weights)
 
 
-def _create_mosaic(images, metadata, output_folder, scratch):
+def _create_mosaic(images, metadata, output_folder, scratch, gpu=None, gpu_weights=None):
     product_type, target, instrument, detector, filter_name, unit = metadata
     print("\n----------------------------------------")
     print(f"Cible      : {target}")
@@ -215,10 +324,15 @@ def _create_mosaic(images, metadata, output_folder, scratch):
         print(f"Dimensions : {shape_out}")
         print("Reprojection et assemblage...")
         weights = [
-            scratch.copy(edge_weights(image["data"]), dtype=np.float64)
+            edge_weights_on_disk(image["data"], scratch, gpu_weights)
             for image in images
         ]
-        mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out, weights)
+        if gpu:
+            mosaic, footprint = coadd_hst_gpu(
+                scratch, inputs, weights, wcs_out, shape_out, gpu, gpu_weights
+            )
+        else:
+            mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out, weights)
 
         filename = "_".join(
             (
@@ -244,6 +358,7 @@ def _create_mosaic(images, metadata, output_folder, scratch):
         header["NCOMBINE"] = len(images)
         header.add_history("Mosaic generated automatically by MAST_Siril.")
         header.add_history("HST edges weighted by distance to invalid pixels.")
+        header.add_history("HST interpolation: GPU OpenCL." if gpu else "HST interpolation: CPU.")
 
         write_float32_fits(scratch, mosaic, header, output_file)
         footprint_header = header.copy()
@@ -264,11 +379,28 @@ def main():
     parser.add_argument("folder", help="Dossier contenant les images FITS HST.")
     parser.add_argument("--output", help="Dossier de sortie (facultatif).")
     parser.add_argument("--temp-dir", help="Dossier temporaire (par défaut : configuration).")
+    parser.add_argument(
+        "--compute-mode", choices=("cpu", "gpu"),
+        help="Mode de calcul HST (par défaut : configuration de l'application).",
+    )
     args = parser.parse_args()
 
     source_folder = Path(args.folder).expanduser().resolve()
     if not source_folder.is_dir():
         print("ERREUR : dossier source introuvable.")
+        sys.exit(1)
+
+    try:
+        compute_mode = args.compute_mode or get_mosaic_compute_mode()
+        gpu = None
+        gpu_weights = None
+        if compute_mode == "gpu":
+            from core.opencl_reproject import OpenCLReprojector
+            from telescope.HST.opencl_weights import OpenCLEdgeWeights
+            gpu = OpenCLReprojector()
+            gpu_weights = OpenCLEdgeWeights(gpu)
+    except RuntimeError as exc:
+        print(f"ERREUR : {exc}")
         sys.exit(1)
 
     output_folder = (
@@ -283,6 +415,11 @@ def main():
     print("========================================")
     print(f"Dossier source : {source_folder}")
     print(f"Dossier sortie : {output_folder}")
+    print(f"Mode de calcul : {'GPU OpenCL - ' + gpu.device.name if gpu else 'CPU'}")
+    if gpu:
+        print("Poids des bords : GPU OpenCL.")
+    monitor_device = f"GPU:{gpu.device.name}" if gpu else "CPU"
+    print(f"MOSAIC_GPU_DEVICE:{monitor_device}", flush=True)
 
     temp_directory = args.temp_dir if args.temp_dir is not None else get_mosaic_temp_directory()
     with mosaic_temporary_directory(temp_directory) as temp_path, MosaicScratch(temp_path) as scratch:
@@ -293,7 +430,7 @@ def main():
         failed = 0
         for index, (metadata, images) in enumerate(groups.items(), 1):
             print(f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}", flush=True)
-            if create_mosaic(images, metadata, output_folder, temp_path):
+            if create_mosaic(images, metadata, output_folder, temp_path, gpu, gpu_weights):
                 success += 1
             else:
                 failed += 1

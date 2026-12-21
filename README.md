@@ -99,7 +99,7 @@ sans pilote OpenCL peut ne pas apparaître.
 Le mode de calcul souhaité est enregistré dans `mosaic_compute_mode` : `cpu`
 par défaut ou `gpu` si au moins un GPU réussit le test OpenCL au moment de
 l'enregistrement. Le choix est partagé entre les sessions et s'applique aux
-mosaïques JWST ; HST et Roman utilisent toujours le CPU. JWST exige un GPU
+mosaïques JWST et HST ; Roman utilise toujours le CPU. Le mode GPU exige un GPU
 OpenCL prenant en charge la double précision ; si aucun n'est utilisable,
 le traitement échoue explicitement, sans basculer automatiquement sur CPU.
 
@@ -218,7 +218,9 @@ résultats sont écrits directement dans celui-ci.
 
 Pour limiter la mémoire utilisée, les images et les tableaux de travail sont
 stockés temporairement dans le dossier défini par `mosaic_temp_directory` et
-la reprojection est découpée en blocs. Le dossier est créé si nécessaire ;
+la reprojection est découpée en blocs. Les FITS HST compressés sont d'abord
+décompressés dans ce dossier et demandent donc un espace supplémentaire.
+Le dossier est créé si nécessaire ;
 prévoyez suffisamment d'espace libre sur son disque et sur celui de sortie.
 Si le réglage est absent, `~/.cache/MAST_Siril/mosaics` est utilisé par défaut.
 Un dossier temporaire situé en RAM réduit le bénéfice : choisissez plutôt un
@@ -235,7 +237,7 @@ instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
 l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
 l’historique du script. Pendant le traitement, un graphique affiche
 chaque seconde l’activité CPU du processus : 100 % correspond à un cœur logique ; une
-utilisation de plusieurs cœurs peut dépasser 100 %. Pour JWST, un chronomètre
+utilisation de plusieurs cœurs peut dépasser 100 %. Pour JWST et HST, un chronomètre
 mesure la durée totale du lancement, jusqu'à la fin de l'écriture. Un graphique
 voisin affiche chaque seconde l'utilisation globale du GPU NVIDIA via NVML,
 en modes CPU et GPU ; il comprend donc aussi l'activité des autres processus.
@@ -270,6 +272,10 @@ réduit dans les recouvrements ; les cartes `WHT` disponibles servent à masquer
 les pixels invalides. Sans carte `WHT`, les valeurs nulles restent valides et
 un avertissement est affiché. La carte d'empreinte HST contient la somme des
 poids de bord reprojetés. Ce traitement ne corrige ni l'alignement ni le fond.
+En mode GPU, les poids de bord, l'interpolation et l'assemblage pondéré sont
+calculés avec OpenCL par blocs. Les transformations WCS ICRS TAN sans distorsion
+sont également calculées sur GPU ; pour les autres WCS, les coordonnées restent
+sur CPU et le terminal le signale. Les lectures et écritures restent sur CPU.
 
 Le script autonome
 [`telescope/HST/HST_Mosaic.py`](./telescope/HST/HST_Mosaic.py) peut aussi être
@@ -279,7 +285,9 @@ lancé directement :
 python telescope/HST/HST_Mosaic.py ~/Astro/MAST
 ```
 
-L'option `--output` permet de choisir un autre dossier de sortie. Les mosaïques
+L'option `--output` permet de choisir un autre dossier de sortie et
+`--compute-mode cpu` ou `--compute-mode gpu` remplace ponctuellement le mode
+enregistré. Les mosaïques
 HST peuvent être sélectionnées dans **Recomposition et palettes** comme les
 mosaïques JWST.
 

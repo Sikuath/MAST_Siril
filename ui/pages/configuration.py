@@ -72,8 +72,8 @@ def render():
             key="settings_mosaic_compute_mode",
         )
         st.caption(
-            "Ce choix s'applique aux mosaïques JWST. HST et Roman utilisent "
-            "toujours le processeur. Le mode GPU JWST nécessite OpenCL en double précision."
+            "Ce choix s'applique aux mosaïques JWST et HST. Roman utilise "
+            "toujours le processeur. Le mode GPU nécessite OpenCL en double précision."
         )
         save = st.form_submit_button("Enregistrer la configuration", type="primary")
     if save:

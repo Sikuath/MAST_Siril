@@ -1,17 +1,26 @@
 import os
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from astropy.io import fits
-from astropy.wcs import WCS
+from astropy.wcs import Sip, WCS
+from reproject.mosaicking import find_optimal_celestial_wcs
+from scipy.ndimage import distance_transform_edt
 from streamlit.testing.v1 import AppTest
 
-from telescope.HST.HST_Mosaic import create_mosaic, discover_images, edge_weights
+from core.mosaic_memory import MosaicScratch, MosaicScratchError, coadd_on_disk
+from core.opencl_reproject import OpenCLReprojector
+from telescope.HST import HST_Mosaic
+from telescope.HST.HST_Mosaic import (
+    coadd_hst_gpu, create_mosaic, discover_images, edge_weights, edge_weights_on_disk,
+)
+from telescope.HST.opencl_weights import OpenCLEdgeWeights
 
 
 def write_hst_image(path, extensions=1):
@@ -43,6 +52,13 @@ def write_hst_image(path, extensions=1):
 
 
 class HSTMosaicTests(unittest.TestCase):
+    def gpu_helpers(self):
+        try:
+            gpu = OpenCLReprojector()
+            return gpu, OpenCLEdgeWeights(gpu)
+        except RuntimeError as exc:
+            self.skipTest(f"GPU OpenCL double précision indisponible : {exc}")
+
     def test_edge_weights_use_valid_footprint_and_keep_zero_values(self):
         data = np.zeros((100, 100), dtype=np.float32)
         data[50, 50] = np.nan
@@ -117,6 +133,163 @@ class HSTMosaicTests(unittest.TestCase):
                 groups, ignored = discover_images(Path(folder))
             self.assertFalse(groups)
             self.assertIn("WHT incompatible", ignored[0][1])
+
+    def test_compressed_hst_science_and_weights_are_read_in_blocks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "image_drz.fits.gz"
+            wcs = WCS(naxis=2)
+            wcs.wcs.crpix = [2, 2]
+            wcs.wcs.crval = [10, 20]
+            wcs.wcs.cdelt = [-0.0001, 0.0001]
+            wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+            data = np.arange(600 * 530, dtype=np.float32).reshape(600, 530)
+            weights = np.ones_like(data)
+            weights[510:515, 520:525] = 0
+            fits.HDUList([
+                fits.PrimaryHDU(),
+                fits.ImageHDU(data, header=wcs.to_header(), name="SCI"),
+                fits.ImageHDU(weights, name="WHT"),
+            ]).writeto(path)
+            with MosaicScratch(folder) as scratch:
+                images, errors = HST_Mosaic.load_hst_images(path, scratch)
+                self.assertFalse(errors)
+                self.assertIsInstance(images[0]["data"], np.memmap)
+                data[510:515, 520:525] = np.nan
+                np.testing.assert_array_equal(images[0]["data"], data)
+
+    def test_compressed_temporary_write_error_is_not_treated_as_invalid_image(self):
+        class FailingTemporaryFile(BytesIO):
+            def seek(self, *args):
+                raise OSError("disque plein")
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "image_drz.fits.gz"
+            write_hst_image(path)
+            with patch("telescope.HST.HST_Mosaic.tempfile.TemporaryFile", return_value=FailingTemporaryFile()):
+                with self.assertRaisesRegex(MosaicScratchError, "disque plein"):
+                    HST_Mosaic.load_hst_images(path)
+
+    def test_gpu_and_cpu_block_weights_match_full_reference(self):
+        _, gpu_weights = self.gpu_helpers()
+        rng = np.random.default_rng(42)
+        for shape in ((4, 4), (580, 620)):
+            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as folder:
+                data = rng.random(shape, dtype=np.float32)
+                data[rng.random(shape) < 0.01] = np.nan
+                data[shape[0] // 2, shape[1] // 2] = np.inf
+                expected = edge_weights(data)
+                with MosaicScratch(folder) as scratch:
+                    cpu = edge_weights_on_disk(data, scratch)
+                    gpu = edge_weights_on_disk(data, scratch, gpu_weights)
+                    np.testing.assert_array_equal(cpu, expected)
+                    np.testing.assert_array_equal(gpu, expected)
+        data = np.ones((120, 130), dtype=np.float32)
+        data[60, 65] = np.nan
+        expected = np.minimum(
+            distance_transform_edt(np.pad(np.isfinite(data), 1))[1:-1, 1:-1] / 256, 1
+        ).astype(np.float32)
+        np.testing.assert_array_equal(gpu_weights.calculate(data, 256), expected)
+
+    def test_gpu_hst_weighted_mosaic_matches_cpu_reference(self):
+        gpu, gpu_weights = self.gpu_helpers()
+        rng = np.random.default_rng(7)
+        data = rng.random((530, 540), dtype=np.float32) * 10
+        data[100:120, 110:130] = np.nan
+        data[0:3, :] = np.nan
+        other_data = data * 2
+        other_data[300:310, 490:520] = 0
+        wcs = WCS(naxis=2)
+        wcs.wcs.crpix = [260, 260]
+        wcs.wcs.crval = [10, 20]
+        wcs.wcs.cdelt = [-0.0001, 0.0001]
+        wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        second = wcs.deepcopy()
+        second.wcs.crpix += [40.37, -2.25]
+        angle = np.deg2rad(3)
+        second.wcs.pc = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        inputs = [(data, wcs), (other_data, second)]
+        output_wcs, shape = find_optimal_celestial_wcs(inputs, auto_rotate=True)
+        with tempfile.TemporaryDirectory() as folder, MosaicScratch(folder) as scratch:
+            weights = [edge_weights_on_disk(image, scratch, gpu_weights) for image, _ in inputs]
+            cpu, expected_fp = coadd_on_disk(scratch, inputs, output_wcs, shape, weights)
+            actual, actual_fp = coadd_hst_gpu(scratch, inputs, weights, output_wcs, shape, gpu, gpu_weights)
+            np.testing.assert_allclose(actual_fp, expected_fp, rtol=1e-6, atol=1e-6)
+            np.testing.assert_allclose(actual, cpu, rtol=1e-6, atol=1e-6)
+
+    def test_gpu_hst_sip_wcs_preserves_cpu_weighted_mosaic(self):
+        gpu, gpu_weights = self.gpu_helpers()
+        data = np.arange(64 * 64, dtype=np.float32).reshape(64, 64)
+        data[20:25, 30:35] = np.nan
+        wcs = WCS(naxis=2)
+        wcs.wcs.crpix = [32, 32]
+        wcs.wcs.crval = [10, 20]
+        wcs.wcs.cdelt = [-0.0001, 0.0001]
+        wcs.wcs.ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"]
+        coefficients = np.zeros((3, 3))
+        coefficients[2, 0] = 1e-5
+        wcs.sip = Sip(coefficients, -coefficients.T, None, None, wcs.wcs.crpix)
+        inputs = [(data, wcs)]
+        output_wcs, shape = find_optimal_celestial_wcs(inputs, auto_rotate=True)
+        with tempfile.TemporaryDirectory() as folder, MosaicScratch(folder) as scratch:
+            weights = [edge_weights_on_disk(data, scratch, gpu_weights)]
+            expected, expected_fp = coadd_on_disk(scratch, inputs, output_wcs, shape, weights)
+            actual, actual_fp = coadd_hst_gpu(scratch, inputs, weights, output_wcs, shape, gpu, gpu_weights)
+            self.assertTrue(gpu._reported_fallback)
+            np.testing.assert_allclose(actual_fp, expected_fp, rtol=1e-6, atol=1e-6)
+            np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+    def test_configured_gpu_and_cpu_hst_create_equivalent_fits(self):
+        self.gpu_helpers()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "images"
+            source.mkdir()
+            config = root / "config.json"
+            config.write_text(json.dumps({
+                "mosaic_compute_mode": "gpu",
+                "mosaic_temp_directory": str(root / "scratch"),
+            }))
+            for index in range(2):
+                path = source / f"{index}_drz.fits"
+                write_hst_image(path)
+                with fits.open(path, mode="append") as hdul:
+                    weight = np.ones((4, 4), dtype=np.float32)
+                    weight[index, index] = 0
+                    hdul.append(fits.ImageHDU(weight, name="WHT"))
+
+            for mode in ("cpu", "gpu"):
+                arguments = ["mosaic", str(source), "--output", str(root / mode)]
+                if mode == "cpu":
+                    arguments += ["--compute-mode", "cpu"]
+                with patch("core.siril.CONFIG_PATH", config), patch(
+                    "sys.argv", arguments
+                ), redirect_stdout(StringIO()) as output:
+                    HST_Mosaic.main()
+                self.assertIn(f"Mode de calcul : {'CPU' if mode == 'cpu' else 'GPU OpenCL'}", output.getvalue())
+
+            names = sorted(path.name for path in (root / "cpu").glob("*.fits"))
+            self.assertEqual(len(names), 2)
+            for name in names:
+                with fits.open(root / "cpu" / name) as cpu, fits.open(root / "gpu" / name) as gpu:
+                    self.assertEqual(gpu[0].header["TELESCOP"], "HST")
+                    self.assertIn("HST interpolation: GPU OpenCL.", gpu[0].header["HISTORY"])
+                    np.testing.assert_allclose(gpu[0].data, cpu[0].data, rtol=1e-6, atol=1e-6)
+            self.assertFalse(list((root / "scratch").iterdir()))
+
+    def test_gpu_failure_never_falls_back_to_cpu(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({"mosaic_compute_mode": "gpu"}))
+            with patch("core.siril.CONFIG_PATH", config), patch(
+                "core.opencl_reproject.OpenCLReprojector",
+                side_effect=RuntimeError("GPU indisponible"),
+            ), patch("sys.argv", ["mosaic", str(root)]), redirect_stdout(StringIO()) as output:
+                with self.assertRaises(SystemExit) as exc:
+                    HST_Mosaic.main()
+            self.assertEqual(exc.exception.code, 1)
+            self.assertIn("GPU indisponible", output.getvalue())
+            self.assertFalse((root / "MOSAICS_HST").exists())
 
     def test_weight_maps_match_science_extension_versions(self):
         with tempfile.TemporaryDirectory() as folder:

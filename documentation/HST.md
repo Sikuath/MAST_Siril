@@ -68,12 +68,23 @@ scientifiques `SCI` valides sont lues avec leur WCS ; pour les produits à
 plusieurs détecteurs, les extensions sont incluses individuellement. Les
 mosaïques et cartes d’empreinte sont enregistrées par défaut dans `MOSAICS_HST`.
 Un dossier de sortie personnalisé reçoit directement les résultats.
-Pendant le traitement, un graphique affiche l’activité CPU du processus HST :
-100 % correspond à un cœur logique ; plusieurs cœurs peuvent dépasser 100 %.
-Le GPU n’est pas mesuré.
+Pendant le traitement, un chronomètre et deux graphiques côte à côte affichent
+la durée et l’activité CPU et GPU. Pour le CPU du processus, 100 % correspond à
+un cœur logique ; plusieurs cœurs peuvent dépasser 100 %. La mesure GPU utilise
+NVML et indique l'activité globale de la carte NVIDIA, autres processus compris ;
+elle peut être indisponible sans interrompre le traitement.
 Les images et tableaux de travail utilisent des fichiers temporaires sur disque
 pour limiter la RAM ; configurez le dossier temporaire dans **Configuration**
-et prévoyez de l'espace libre. La RAM n'est pas strictement limitée.
+et prévoyez de l'espace libre, notamment pour la décompression temporaire des
+FITS `.gz`. La RAM n'est pas strictement limitée.
+
+Le mode de calcul CPU ou GPU se choisit dans **Configuration**. En mode GPU,
+OpenCL en double précision est nécessaire : les poids de bord, l'interpolation
+et l'assemblage pondéré sont calculés par blocs sur GPU. Les transformations
+WCS ICRS TAN sans distorsion utilisent également le GPU ; les autres WCS sont
+calculés sur CPU, avec un message dans le terminal, et l'interpolation reste
+sur GPU. Les entrées/sorties restent sur CPU. Si aucun GPU compatible n'est
+disponible, le traitement échoue explicitement.
 
 Lors de l'assemblage, les pixels proches des bords des zones valides ont un
 poids progressivement réduit sur 5 % du plus petit côté de l'image, avec un

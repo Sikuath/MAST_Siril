@@ -16,8 +16,8 @@ from reproject.mosaicking import find_optimal_celestial_wcs
 
 from core.mosaic_memory import MosaicScratch, coadd_on_disk
 from telescope.JWST import JWST_Mosaic
-from telescope.JWST import opencl_reproject
-from telescope.JWST.opencl_reproject import OpenCLReprojector
+from core import opencl_reproject
+from core.opencl_reproject import OpenCLReprojector
 
 
 def make_wcs():
@@ -104,7 +104,7 @@ class JWSTMosaicTests(unittest.TestCase):
             config = root / "config.json"
             config.write_text(json.dumps({"mosaic_compute_mode": "gpu"}))
             with patch("core.siril.CONFIG_PATH", config), patch(
-                "telescope.JWST.opencl_reproject.OpenCLReprojector",
+                "core.opencl_reproject.OpenCLReprojector",
                 side_effect=RuntimeError("GPU indisponible"),
             ), patch("sys.argv", ["mosaic", str(root)]), contextlib.redirect_stdout(io.StringIO()) as output:
                 with self.assertRaises(SystemExit) as exc:

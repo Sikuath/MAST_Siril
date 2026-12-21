@@ -319,7 +319,8 @@ def render():
 
     if telescope is not None:
         progress_bar = st.progress(0, text="Préparation du traitement…")
-        if telescope == "JWST":
+        monitor_gpu = telescope in ("JWST", "HST")
+        if monitor_gpu:
             timer = st.empty()
             cpu_column, gpu_column = st.columns(2)
             cpu_chart = cpu_column.empty()
@@ -378,7 +379,7 @@ def render():
             gpu_chart.markdown(
                 '<div class="mosaic-cpu-monitor mosaic-gpu-monitor">'
                 '<div class="mosaic-cpu-heading">'
-                f'<strong>Activité GPU — JWST</strong><span>{status}</span></div>'
+                f'<strong>Activité GPU — {telescope}</strong><span>{status}</span></div>'
                 f'<div class="mosaic-cpu-value">{value}</div>'
                 f'<div class="mosaic-cpu-chart mosaic-gpu-chart" aria-hidden="true">{bars}</div>'
                 '<div class="mosaic-cpu-caption">'
@@ -414,7 +415,7 @@ def render():
         progress_bar.progress(0, text=f"Préparation du traitement {telescope}…")
         display_cpu()
         started = time.monotonic()
-        if telescope == "JWST":
+        if monitor_gpu:
             display_gpu()
 
             def display_timer(finished=False):
@@ -450,23 +451,23 @@ def render():
                 on_progress=update_progress,
                 on_cpu_usage=display_cpu,
                 on_cpu_error=st.warning,
-                on_gpu_usage=display_gpu if telescope == "JWST" else None,
-                on_gpu_error=display_gpu_error if telescope == "JWST" else None,
-                on_tick=display_timer if telescope == "JWST" else None,
+                on_gpu_usage=display_gpu if monitor_gpu else None,
+                on_gpu_error=display_gpu_error if monitor_gpu else None,
+                on_tick=display_timer if monitor_gpu else None,
                 roman_reduction=st.session_state.get("mosaic_roman_reduction", 2),
                 roman_compress=st.session_state.get("mosaic_roman_compress", False),
             )
         except (OSError, ValueError, RuntimeError) as exc:
             display_cpu(finished=True)
-            if telescope == "JWST":
+            if monitor_gpu:
                 display_gpu(finished=True)
             st.error(f"Impossible de lancer le traitement {telescope} : {exc}")
             return
         finally:
-            if telescope == "JWST":
+            if monitor_gpu:
                 display_timer(finished=True)
         display_cpu(finished=True)
-        if telescope == "JWST":
+        if monitor_gpu:
             display_gpu(finished=True)
         if return_code:
             st.error(

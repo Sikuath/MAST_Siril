@@ -483,6 +483,36 @@ class MosaicPageTests(unittest.TestCase):
             self.assertTrue(app.success)
             self.assertFalse(app.exception)
 
+    def test_hst_has_timer_and_gpu_chart(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        with tempfile.TemporaryDirectory() as source:
+            app = AppTest.from_file(str(page)).run()
+            (Path(source) / "image_drc.fits").touch()
+            app.text_input[0].set_value(source)
+            process = type("Process", (), {
+                "pid": os.getpid(),
+                "stdout": StringIO("MOSAIC_GPU_DEVICE:GPU:Test GPU\nTraitement terminé\n"),
+                "wait": lambda self: 0,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *args: None,
+            })()
+            gpu = Mock()
+            gpu.name = "Test GPU"
+            gpu.utilization.return_value = 47
+            with patch("subprocess.Popen", return_value=process), patch(
+                "core.gpu_monitor.NvidiaGPUMonitor", return_value=gpu
+            ) as monitor:
+                app.button[0].click().run()
+            monitor.assert_called_once_with("Test GPU")
+            columns = app.get("column")
+            self.assertEqual(len(columns), 2)
+            self.assertTrue(any("Activité CPU — HST" in item.value for item in columns[0].get("markdown")))
+            self.assertTrue(any("Activité GPU — HST" in item.value and "47.0 %" in item.value
+                                for item in columns[1].get("markdown")))
+            self.assertTrue(any("Temps total" in item.value for item in app.markdown))
+            self.assertTrue(app.success)
+            self.assertFalse(app.exception)
+
     def test_jwst_failure_still_displays_final_elapsed_time(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
         with tempfile.TemporaryDirectory() as source:

@@ -16,6 +16,13 @@ from reproject.mosaicking import reproject_and_coadd
 BLOCK_SIZE = (512, 512)
 
 
+def image_blocks(shape, block_size=BLOCK_SIZE):
+    for top in range(0, shape[0], block_size[0]):
+        for left in range(0, shape[1], block_size[1]):
+            yield (slice(top, min(top + block_size[0], shape[0])),
+                   slice(left, min(left + block_size[1], shape[1])))
+
+
 class MosaicScratchError(RuntimeError):
     pass
 

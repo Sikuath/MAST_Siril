@@ -16,7 +16,7 @@ from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core.mosaic_memory import (
-    BLOCK_SIZE, MosaicScratch, MosaicScratchError, mosaic_temporary_directory,
+    MosaicScratch, MosaicScratchError, image_blocks, mosaic_temporary_directory,
     write_float32_fits,
 )
 from core.siril import get_mosaic_compute_mode, get_mosaic_temp_directory
@@ -65,13 +65,6 @@ def clean_name(value):
     value = re.sub(r"[^a-zA-Z0-9_-]+", "_", value)
 
     return value.strip("_") or "UNKNOWN"
-
-
-def image_blocks(shape):
-    for top in range(0, shape[0], BLOCK_SIZE[0]):
-        for left in range(0, shape[1], BLOCK_SIZE[1]):
-            yield (slice(top, min(top + BLOCK_SIZE[0], shape[0])),
-                   slice(left, min(left + BLOCK_SIZE[1], shape[1])))
 
 
 def load_jwst_image(filename, scratch=None):
@@ -365,7 +358,7 @@ def main():
         compute_mode = args.compute_mode or get_mosaic_compute_mode()
         gpu = None
         if compute_mode == "gpu":
-            from telescope.JWST.opencl_reproject import OpenCLReprojector
+            from core.opencl_reproject import OpenCLReprojector
             gpu = OpenCLReprojector()
     except RuntimeError as exc:
         print(f"ERREUR : {exc}")
