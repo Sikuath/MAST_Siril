@@ -11,15 +11,16 @@ import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 from reproject import reproject_interp
-from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from reproject.mosaicking import find_optimal_celestial_wcs
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core.mosaic_memory import (
-    MosaicScratch, MosaicScratchError, image_blocks, mosaic_temporary_directory,
-    write_float32_fits,
+    MosaicScratch, MosaicScratchError, coadd_on_disk, image_blocks,
+    mosaic_temporary_directory, write_float32_fits,
 )
 from core.siril import get_mosaic_compute_mode, get_mosaic_temp_directory
+from telescope.HST.HST_Mosaic import coadd_hst_gpu, edge_weights_on_disk
 
 
 # ---------------------------------------------------------
@@ -29,6 +30,7 @@ from core.siril import get_mosaic_compute_mode, get_mosaic_temp_directory
 # Pour cette première version, on ne traite que les produits
 # JWST de niveau 3 (_i2d).
 JWST_SUFFIX = "_i2d.fits"
+MIN_BACKGROUND_OVERLAP = 100
 
 # Produits spectroscopiques à écarter.
 EXCLUDED_MODES = (
@@ -127,12 +129,38 @@ def load_jwst_image(filename, scratch=None):
 
             if not any(np.any(np.isfinite(science.section[region])) for region in image_blocks(shape)):
                 return None, "Image vide ou valeurs invalides"
+            version = science.header.get("EXTVER", 1)
+            weight_hdus = [
+                hdu for hdu in hdul
+                if hdu.name.upper() == "WHT" and hdu.header.get("EXTVER", 1) == version
+            ]
+            if len(weight_hdus) > 1:
+                return None, f"Plusieurs extensions WHT pour SCI {version}"
+            weight_hdu = weight_hdus[0] if weight_hdus else None
+            if weight_hdu is not None:
+                if weight_hdu.shape != shape:
+                    return None, f"Extension WHT incompatible avec SCI {version}"
+                has_valid_weight = False
+                for region in image_blocks(shape):
+                    values = science.section[region]
+                    weight = weight_hdu.section[region]
+                    if np.any(np.isfinite(values) & np.isfinite(weight) & (weight > 0)):
+                        has_valid_weight = True
+                        break
+                if not has_valid_weight:
+                    return None, f"Aucun pixel valide dans WHT pour SCI {version}"
             data = scratch.array(shape, np.float32) if scratch else np.empty(shape, np.float32)
             for region in image_blocks(shape):
-                data[region] = science.section[region]
+                values = science.section[region]
+                valid = np.isfinite(values)
+                if weight_hdu is not None:
+                    weight = weight_hdu.section[region]
+                    valid &= np.isfinite(weight) & (weight > 0)
+                data[region] = np.where(valid, values, np.nan)
 
             return {
                 "data": data,
+                "has_weight_map": weight_hdu is not None,
                 "wcs": wcs,
                 "metadata": metadata,
                 "filename": filename,
@@ -195,6 +223,12 @@ def discover_images(folder, scratch=None):
             groups[key].append(image)
 
             print("-> OK", flush=True)
+            if not image["has_weight_map"]:
+                print(
+                    f"  AVERTISSEMENT : {filename.name} sans carte WHT ; "
+                    "seuls les pixels non finis et les bords sont pris en compte.",
+                    flush=True,
+                )
 
         print(
             f"MOSAIC_PROGRESS:SCAN:{index}:{len(files)}",
@@ -209,9 +243,9 @@ def discover_images(folder, scratch=None):
 # ---------------------------------------------------------
 
 
-def create_mosaic(images, metadata, output_folder, temp_directory=None, gpu=None):
+def create_mosaic(images, metadata, output_folder, temp_directory=None, gpu=None, gpu_weights=None):
     with MosaicScratch(temp_directory or output_folder) as scratch:
-        return _create_mosaic(images, metadata, output_folder, scratch, gpu)
+        return _create_mosaic(images, metadata, output_folder, scratch, gpu, gpu_weights)
 
 
 def _reproject_cpu(input_data, output_projection, shape_out, **kwargs):
@@ -220,26 +254,77 @@ def _reproject_cpu(input_data, output_projection, shape_out, **kwargs):
     return reproject_interp(input_data, output_projection, shape_out=shape_out, **kwargs)
 
 
-def coadd_jwst_in_blocks(scratch, inputs, wcs, shape, gpu=None):
-    mosaic = scratch.array(shape, np.float64)
-    footprint = scratch.array(shape, np.float64)
+def background_offsets(images, scratch, gpu=None):
+    if len(images) == 1:
+        return np.zeros(1, dtype=np.float64), []
 
-    def reproject_gpu(*args, **kwargs):
-        return gpu.reproject(*args, **kwargs)
+    largest = max(image["data"].size for image in images)
+    differences = scratch.array((largest,), np.float64)
+    overlaps = []
+    neighbours = [set() for _ in images]
+    for i, first in enumerate(images):
+        for j in range(i + 1, len(images)):
+            second = images[j]
+            count = 0
+            for region in image_blocks(first["data"].shape):
+                shape = tuple(part.stop - part.start for part in region)
+                projector = gpu.reproject if gpu else _reproject_cpu
+                projected = projector(
+                    (second["data"], second["wcs"]), first["wcs"][region],
+                    shape_out=shape, return_footprint=False,
+                )
+                reference = first["data"][region]
+                valid = np.isfinite(reference) & np.isfinite(projected)
+                n_valid = int(np.count_nonzero(valid))
+                if n_valid:
+                    differences[count:count + n_valid] = (
+                        projected[valid].astype(np.float64) - reference[valid]
+                    )
+                    count += n_valid
+            if count >= MIN_BACKGROUND_OVERLAP:
+                median = float(np.median(differences[:count], overwrite_input=True))
+                overlaps.append((i, j, count, median))
+                neighbours[i].add(j)
+                neighbours[j].add(i)
 
-    for region in image_blocks(shape):
-        tile_shape = tuple(part.stop - part.start for part in region)
-        tile, coverage = reproject_and_coadd(
-            inputs, wcs[region], shape_out=tile_shape,
-            reproject_function=reproject_gpu if gpu else _reproject_cpu,
-            combine_function="mean", blank_pixel_value=0,
+    connected = {0}
+    pending = [0]
+    while pending:
+        for index in neighbours[pending.pop()] - connected:
+            connected.add(index)
+            pending.append(index)
+    if len(connected) != len(images):
+        missing = ", ".join(str(images[index]["filename"]) for index in range(len(images))
+                            if index not in connected)
+        raise ValueError(
+            f"Fond de ciel indéterminé : recouvrements insuffisants "
+            f"(minimum {MIN_BACKGROUND_OVERLAP} pixels valides) pour {missing}."
         )
-        mosaic[region] = tile
-        footprint[region] = coverage
-    return mosaic, footprint
+
+    matrix = np.zeros((len(overlaps), len(images) - 1), dtype=np.float64)
+    measurements = np.empty(len(overlaps), dtype=np.float64)
+    for row, (i, j, _, median) in enumerate(overlaps):
+        if i:
+            matrix[row, i - 1] = -1
+        if j:
+            matrix[row, j - 1] = 1
+        measurements[row] = median
+    offsets = np.zeros(len(images), dtype=np.float64)
+    offsets[1:] = np.linalg.lstsq(matrix, measurements, rcond=None)[0]
+    return offsets, overlaps
 
 
-def _create_mosaic(images, metadata, output_folder, scratch, gpu=None):
+def coadd_jwst_in_blocks(scratch, inputs, wcs, shape, gpu=None, gpu_weights=None):
+    if gpu and gpu_weights is None:
+        from telescope.HST.opencl_weights import OpenCLEdgeWeights
+        gpu_weights = OpenCLEdgeWeights(gpu)
+    weights = [edge_weights_on_disk(data, scratch, gpu_weights) for data, _ in inputs]
+    if gpu:
+        return coadd_hst_gpu(scratch, inputs, weights, wcs, shape, gpu, gpu_weights)
+    return coadd_on_disk(scratch, inputs, wcs, shape, weights)
+
+
+def _create_mosaic(images, metadata, output_folder, scratch, gpu=None, gpu_weights=None):
 
     target, instrument, filter_name, exp_type, unit = metadata
 
@@ -254,12 +339,31 @@ def _create_mosaic(images, metadata, output_folder, scratch, gpu=None):
     if len(images) < 1:
         return False
 
-    inputs = [
-        (image["data"], image["wcs"])
-        for image in images
-    ]
-
     try:
+        print("Vérification et correction relative du fond de ciel...")
+        if len(images) == 1:
+            print("Une seule image : aucun écart de fond ne peut être vérifié.")
+        else:
+            print("Attention : cette correction peut modifier le signal diffus.")
+        offsets, overlaps = background_offsets(images, scratch, gpu)
+        print(f"Référence du fond : {images[0]['filename']}")
+        for image, offset in zip(images, offsets):
+            print(f"  {image['filename']} : décalage soustrait = {offset:.8g} {unit}")
+        for i, j, count, median in overlaps:
+            residual = median - (offsets[j] - offsets[i])
+            print(f"  Recouvrement {i + 1}/{j + 1} : {count} pixels, résidu = {residual:.8g} {unit}")
+        inputs = []
+        for image, offset in zip(images, offsets):
+            data = image["data"]
+            if offset != 0:
+                corrected = scratch.array(data.shape, np.float32)
+                for region in image_blocks(data.shape):
+                    values = data[region].astype(np.float64) - offset
+                    if np.any(np.abs(values[np.isfinite(values)]) > np.finfo(np.float32).max):
+                        raise ValueError("La correction du fond dépasse la plage float32.")
+                    corrected[region] = values
+                data = corrected
+            inputs.append((data, image["wcs"]))
 
         print("Calcul de la grille céleste commune...")
 
@@ -272,7 +376,9 @@ def _create_mosaic(images, metadata, output_folder, scratch, gpu=None):
 
         print("Reprojection et assemblage...")
 
-        mosaic, footprint = coadd_jwst_in_blocks(scratch, inputs, wcs_out, shape_out, gpu)
+        mosaic, footprint = coadd_jwst_in_blocks(
+            scratch, inputs, wcs_out, shape_out, gpu, gpu_weights
+        )
 
         # Construction du nom de fichier.
         filename = "_".join([
@@ -301,10 +407,18 @@ def _create_mosaic(images, metadata, output_folder, scratch, gpu=None):
         header.add_history(
             "JWST interpolation: GPU OpenCL." if gpu else "JWST interpolation: CPU."
         )
+        header.add_history("Edges weighted by distance to invalid pixels.")
+        header.add_history("Background offsets from overlaps; first image is reference.")
+        for image, offset in zip(images, offsets):
+            name = Path(image["filename"]).name.encode("ascii", "backslashreplace").decode("ascii")
+            header.add_history(f"Background subtracted: {name} = {offset:.17g} {unit}")
 
         # Écriture des fichiers.
         write_float32_fits(scratch, mosaic, header, output_file)
-        write_float32_fits(scratch, footprint, header, footprint_file)
+        footprint_header = header.copy()
+        footprint_header["BUNIT"] = "1"
+        footprint_header.add_history("Footprint is the sum of reprojected edge weights.")
+        write_float32_fits(scratch, footprint, footprint_header, footprint_file)
 
         print(f"Mosaïque créée : {output_file.name}")
 
@@ -357,9 +471,12 @@ def main():
     try:
         compute_mode = args.compute_mode or get_mosaic_compute_mode()
         gpu = None
+        gpu_weights = None
         if compute_mode == "gpu":
             from core.opencl_reproject import OpenCLReprojector
+            from telescope.HST.opencl_weights import OpenCLEdgeWeights
             gpu = OpenCLReprojector()
+            gpu_weights = OpenCLEdgeWeights(gpu)
     except RuntimeError as exc:
         print(f"ERREUR : {exc}")
         sys.exit(1)
@@ -398,7 +515,7 @@ def main():
                 flush=True,
             )
 
-            if create_mosaic(images, metadata, output_folder, temp_path, gpu):
+            if create_mosaic(images, metadata, output_folder, temp_path, gpu, gpu_weights):
                 success += 1
             else:
                 failed += 1

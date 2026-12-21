@@ -233,7 +233,26 @@ Les scripts de mosaïque autonomes acceptent `--temp-dir` pour remplacer
 ponctuellement ce dossier configuré.
 
 Les fichiers JWST `_i2d.fits` sont assemblés par cible,
-instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
+instrument, filtre, mode et unité. Les cartes `WHT` disponibles masquent les
+pixels invalides ; sans carte, seuls les pixels non finis sont exclus. Comme
+pour HST, les bords des zones valides sont progressivement sous-pondérés et
+l'empreinte contient la somme des poids reprojetés.
+
+Avant assemblage, le fond est harmonisé par décalages additifs constants :
+la médiane des différences est mesurée dans chaque recouvrement d'au moins
+100 pixels valides, puis les décalages sont déterminés conjointement en gardant
+le niveau de la première image dans l'ordre des chemins. Si les recouvrements ne
+relient pas toutes les images à cette référence, le groupe échoue sans créer de
+mosaïque ; les éventuels résultats précédents restent en place. Les écarts,
+résidus et corrections sont affichés ; les corrections sont aussi inscrites
+dans l'historique FITS. Une image seule ne permet pas de vérifier son fond.
+Cette opération ne mesure pas le niveau absolu ni les gradients et peut modifier
+le signal diffus : les résultats doivent être contrôlés scientifiquement.
+Elle examine les paires d'images et peut augmenter la durée de traitement.
+Des groupes JWST de modes ou d'unités différents peuvent encore avoir le même
+nom de sortie ; dans ce cas, le fichier précédent peut être écrasé.
+
+Une barre de progression suit l’analyse et
 l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
 l’historique du script. Pendant le traitement, un graphique affiche
 chaque seconde l’activité CPU du processus : 100 % correspond à un cœur logique ; une
@@ -245,8 +264,10 @@ Si NVML est indisponible ou que la carte ne peut pas être identifiée sans
 ambiguïté, la mesure GPU est indiquée comme indisponible sans arrêter la mosaïque.
 Le mode GPU JWST utilise OpenCL pour l'interpolation et, pour les WCS ICRS TAN
 sans distorsion, les transformations de coordonnées par blocs. Les autres WCS
-restent calculés sur CPU ; le terminal le signale. L'assemblage et les entrées/sorties
-restent sur CPU. Le gain dépend des données et du matériel et n'est pas garanti.
+restent calculés sur CPU ; le terminal le signale. Les poids de bord et
+l'assemblage pondéré utilisent aussi le GPU. L'estimation des décalages de fond,
+les vérifications et les entrées/sorties restent sur CPU. Le gain dépend des
+données et du matériel et n'est pas garanti.
 
 Le script autonome
 [`telescope/JWST/JWST_Mosaic.py`](./telescope/JWST/JWST_Mosaic.py) peut aussi
