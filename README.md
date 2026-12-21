@@ -132,9 +132,11 @@ Dans **Recherche MAST** :
    comparez leurs empreintes dans **Couverture des filtres**. Choisissez une
    observation comme zone de référence : la carte et les pourcentages montrent
    la couverture estimée de chaque groupe et la zone commune.
-   La case facultative **Afficher le fond de ciel DSS** superpose une image
+   La case **Afficher le fond de ciel DSS**, cochée par défaut, superpose une image
    indicative du relevé DSS2 rouge (POSS-II/UKSTU) fournie par STScI/MAST,
-   reprojetée sur les coordonnées de la grille. Elle ne représente pas
+   reprojetée sur les coordonnées de la grille. La case **Afficher le fond DSS
+   sans transparence**, décochée par défaut, affiche cette image à pleine
+   opacité. Elle ne représente pas
    nécessairement les filtres ou observations sélectionnés. Les données DSS sont réservées à un usage
    non commercial : licence [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
    et [titulaires des droits](https://archive.stsci.edu/publishing/data-use).

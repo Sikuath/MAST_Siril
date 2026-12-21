@@ -73,7 +73,7 @@ def cached_dss_background(center, bounds):
     return project_dss_background(fetch_dss_fits(parameters), wcs)
 
 
-def coverage_chart(reference, filters, common, background=None):
+def coverage_chart(reference, filters, common, background=None, background_opaque=False):
     xmin, ymin, xmax, ymax = coverage_bounds(reference, filters)
     extent = xmax - xmin
     tolerance = extent / 3000
@@ -110,7 +110,8 @@ def coverage_chart(reference, filters, common, background=None):
         image = alt.Chart(alt.InlineData(values=[{
             "x": xmax, "x2": xmin, "y": ymax, "y2": ymin, "url": background,
         }])).mark_image(
-            opacity=0.25, align="left", baseline="top", aspect=False
+            opacity=1 if background_opaque else 0.25,
+            align="left", baseline="top", aspect=False
         ).encode(x=x, x2="x2:Q", y=y, y2="y2:Q", url="url:N")
         layers.append(image)
     layers.extend((base, outline(reference, "#ffffff", [6, 4]),
@@ -209,8 +210,14 @@ def render_observation_coverage(observations, candidates=()):
     with chart_column:
         show_background = st.checkbox(
             "Afficher le fond de ciel DSS",
+            value=True,
             key="coverage_dss_background",
             help="Image DSS récupérée sur STScI/MAST et reprojetée sur la grille.",
+        )
+        background_opaque = st.checkbox(
+            "Afficher le fond DSS sans transparence",
+            key="coverage_dss_opaque",
+            disabled=not show_background,
         )
         background = None
         if show_background:
@@ -230,7 +237,7 @@ def render_observation_coverage(observations, candidates=()):
             except (OSError, RuntimeError, ValueError) as exc:
                 st.warning(f"Fond de ciel DSS indisponible : {exc}")
         st.altair_chart(
-            coverage_chart(reference, filters, common, background),
+            coverage_chart(reference, filters, common, background, background_opaque),
             width="content",
             height=min(1200, 590 + 15 * len(filters)),
             theme=None,

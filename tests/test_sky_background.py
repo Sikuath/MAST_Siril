@@ -1,4 +1,5 @@
 import base64
+import json
 import unittest
 import urllib.error
 from io import BytesIO
@@ -93,19 +94,34 @@ class SkyBackgroundTests(unittest.TestCase):
         with patch("ui.coverage.cached_dss_background", side_effect=RuntimeError("test DSS")) as fetch:
             app.run()
             self.assertFalse(app.exception)
-            fetch.assert_not_called()
             checkbox = next(item for item in app.checkbox if item.label == "Afficher le fond de ciel DSS")
-            checkbox.check().run()
+            opaque = next(item for item in app.checkbox if item.label == "Afficher le fond DSS sans transparence")
+            self.assertTrue(checkbox.value)
+            self.assertFalse(opaque.value)
             fetch.assert_called_once()
-            self.assertFalse(app.exception)
             self.assertTrue(any("test DSS" in warning.value for warning in app.warning))
             self.assertTrue(app.get("vega_lite_chart"))
+            checkbox.uncheck().run()
+            self.assertFalse(app.exception)
+            fetch.assert_called_once()
+            self.assertTrue(next(item for item in app.checkbox if item.label == opaque.label).disabled)
+            self.assertFalse(any("test DSS" in warning.value for warning in app.warning))
             fetch.side_effect = None
             fetch.return_value = ("data:image/png;base64,abc", "DSS", True)
-            app.run()
+            checkbox.check().run()
             self.assertFalse(app.exception)
             self.assertTrue(any("partie de la grille" in warning.value for warning in app.warning))
             self.assertTrue(app.get("vega_lite_chart"))
+            spec = json.loads(app.get("vega_lite_chart")[0].proto.spec)
+            self.assertEqual(spec["layer"][0]["mark"]["opacity"], 0.25)
+            opaque = next(item for item in app.checkbox if item.label == opaque.label)
+            opaque.check().run()
+            self.assertFalse(app.exception)
+            spec = json.loads(app.get("vega_lite_chart")[0].proto.spec)
+            self.assertEqual(spec["layer"][0]["mark"]["opacity"], 1)
+            opaque.uncheck().run()
+            spec = json.loads(app.get("vega_lite_chart")[0].proto.spec)
+            self.assertEqual(spec["layer"][0]["mark"]["opacity"], 0.25)
 
     def test_background_chart_fills_scaled_plot(self):
         from shapely.geometry import box

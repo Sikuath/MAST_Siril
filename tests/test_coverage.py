@@ -54,6 +54,11 @@ def observation_callback_test_app():
 
 
 class CoverageTests(unittest.TestCase):
+    def setUp(self):
+        background = patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False))
+        background.start()
+        self.addCleanup(background.stop)
+
     def test_search_page_loads_through_app_navigation(self):
         app_path = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_path))
