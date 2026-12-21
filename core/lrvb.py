@@ -19,10 +19,13 @@ def common_mask(layers):
 
 def load_mosaic(path):
     with fits.open(path, memmap=False) as hdul:
-        header = hdul[0].header.copy()
-        if hdul[0].data is None or hdul[0].data.ndim != 2:
+        image = hdul[0]
+        if image.data is None and len(hdul) > 1 and isinstance(hdul[1], fits.CompImageHDU):
+            image = hdul[1]
+        header = image.header.copy()
+        if image.data is None or image.data.ndim != 2:
             raise ValueError(f"Image FITS 2D absente : {path}")
-        data = np.asarray(hdul[0].data, dtype=np.float32)
+        data = np.asarray(image.data, dtype=np.float32)
     wcs = WCS(header).celestial
     if not wcs.has_celestial or wcs.pixel_n_dim != 2:
         raise ValueError(f"WCS céleste 2D absent : {path}")

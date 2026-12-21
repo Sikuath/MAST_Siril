@@ -10,15 +10,16 @@ from collections import defaultdict
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from reproject.mosaicking import find_optimal_celestial_wcs
+from reproject import reproject_interp
+from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core.mosaic_memory import (
-    MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
+    BLOCK_SIZE, MosaicScratch, MosaicScratchError, mosaic_temporary_directory,
     write_float32_fits,
 )
-from core.siril import get_mosaic_temp_directory
+from core.siril import get_mosaic_compute_mode, get_mosaic_temp_directory
 
 
 # ---------------------------------------------------------
@@ -66,11 +67,18 @@ def clean_name(value):
     return value.strip("_") or "UNKNOWN"
 
 
+def image_blocks(shape):
+    for top in range(0, shape[0], BLOCK_SIZE[0]):
+        for left in range(0, shape[1], BLOCK_SIZE[1]):
+            yield (slice(top, min(top + BLOCK_SIZE[0], shape[0])),
+                   slice(left, min(left + BLOCK_SIZE[1], shape[1])))
+
+
 def load_jwst_image(filename, scratch=None):
     """Charge une image JWST et vérifie son WCS."""
 
     try:
-        with fits.open(filename, memmap=False) as hdul:
+        with fits.open(filename, memmap=True) as hdul:
 
             primary = hdul[0].header
 
@@ -80,13 +88,12 @@ def load_jwst_image(filename, scratch=None):
             else:
                 science = hdul[0]
 
-            if science.data is None:
+            shape = science.shape
+            if not shape or any(size == 0 for size in shape):
                 return None, "Aucune donnée scientifique"
 
-            data = np.asarray(science.data)
-
-            if data.ndim != 2:
-                return None, f"Image non 2D ({data.ndim} dimensions)"
+            if len(shape) != 2:
+                return None, f"Image non 2D ({len(shape)} dimensions)"
 
             # Récupération du WCS.
             wcs = WCS(science.header).celestial
@@ -96,9 +103,6 @@ def load_jwst_image(filename, scratch=None):
 
             if wcs.pixel_n_dim != 2:
                 return None, "WCS non compatible avec une image 2D"
-
-            if not np.any(np.isfinite(data)):
-                return None, "Image vide ou valeurs invalides"
 
             # Métadonnées nécessaires au regroupement.
             metadata = {
@@ -128,10 +132,11 @@ def load_jwst_image(filename, scratch=None):
             if any(item in mode for item in EXCLUDED_MODES):
                 return None, f"Mode non photographique : {mode}"
 
-            # Copie en mémoire pour fermer proprement le FITS.
-            data = data.astype(np.float32)
-            if scratch is not None:
-                data = scratch.copy(data)
+            if not any(np.any(np.isfinite(science.section[region])) for region in image_blocks(shape)):
+                return None, "Image vide ou valeurs invalides"
+            data = scratch.array(shape, np.float32) if scratch else np.empty(shape, np.float32)
+            for region in image_blocks(shape):
+                data[region] = science.section[region]
 
             return {
                 "data": data,
@@ -211,12 +216,37 @@ def discover_images(folder, scratch=None):
 # ---------------------------------------------------------
 
 
-def create_mosaic(images, metadata, output_folder, temp_directory=None):
+def create_mosaic(images, metadata, output_folder, temp_directory=None, gpu=None):
     with MosaicScratch(temp_directory or output_folder) as scratch:
-        return _create_mosaic(images, metadata, output_folder, scratch)
+        return _create_mosaic(images, metadata, output_folder, scratch, gpu)
 
 
-def _create_mosaic(images, metadata, output_folder, scratch):
+def _reproject_cpu(input_data, output_projection, shape_out, **kwargs):
+    if kwargs.get("output_array") is None:
+        kwargs["output_array"] = np.empty(shape_out, dtype=np.float32)
+    return reproject_interp(input_data, output_projection, shape_out=shape_out, **kwargs)
+
+
+def coadd_jwst_in_blocks(scratch, inputs, wcs, shape, gpu=None):
+    mosaic = scratch.array(shape, np.float64)
+    footprint = scratch.array(shape, np.float64)
+
+    def reproject_gpu(*args, **kwargs):
+        return gpu.reproject(*args, **kwargs)
+
+    for region in image_blocks(shape):
+        tile_shape = tuple(part.stop - part.start for part in region)
+        tile, coverage = reproject_and_coadd(
+            inputs, wcs[region], shape_out=tile_shape,
+            reproject_function=reproject_gpu if gpu else _reproject_cpu,
+            combine_function="mean", blank_pixel_value=0,
+        )
+        mosaic[region] = tile
+        footprint[region] = coverage
+    return mosaic, footprint
+
+
+def _create_mosaic(images, metadata, output_folder, scratch, gpu=None):
 
     target, instrument, filter_name, exp_type, unit = metadata
 
@@ -249,7 +279,7 @@ def _create_mosaic(images, metadata, output_folder, scratch):
 
         print("Reprojection et assemblage...")
 
-        mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out)
+        mosaic, footprint = coadd_jwst_in_blocks(scratch, inputs, wcs_out, shape_out, gpu)
 
         # Construction du nom de fichier.
         filename = "_".join([
@@ -274,6 +304,9 @@ def _create_mosaic(images, metadata, output_folder, scratch):
 
         header.add_history(
             "Mosaic generated automatically by MAST_Siril."
+        )
+        header.add_history(
+            "JWST interpolation: GPU OpenCL." if gpu else "JWST interpolation: CPU."
         )
 
         # Écriture des fichiers.
@@ -315,6 +348,10 @@ def main():
         "--temp-dir",
         help="Dossier temporaire (par défaut : configuration de l'application)."
     )
+    parser.add_argument(
+        "--compute-mode", choices=("cpu", "gpu"),
+        help="Mode de calcul JWST (par défaut : configuration de l'application)."
+    )
 
     args = parser.parse_args()
 
@@ -322,6 +359,16 @@ def main():
 
     if not source_folder.is_dir():
         print("ERREUR : dossier source introuvable.")
+        sys.exit(1)
+
+    try:
+        compute_mode = args.compute_mode or get_mosaic_compute_mode()
+        gpu = None
+        if compute_mode == "gpu":
+            from telescope.JWST.opencl_reproject import OpenCLReprojector
+            gpu = OpenCLReprojector()
+    except RuntimeError as exc:
+        print(f"ERREUR : {exc}")
         sys.exit(1)
 
     output_folder = (
@@ -338,6 +385,9 @@ def main():
 
     print(f"Dossier source : {source_folder}")
     print(f"Dossier sortie : {output_folder}")
+    print(f"Mode de calcul : {'GPU OpenCL - ' + gpu.device.name if gpu else 'CPU'}")
+    monitor_device = f"GPU:{gpu.device.name}" if gpu else "CPU"
+    print(f"MOSAIC_GPU_DEVICE:{monitor_device}", flush=True)
 
     temp_directory = args.temp_dir if args.temp_dir is not None else get_mosaic_temp_directory()
     with mosaic_temporary_directory(temp_directory) as temp_path, MosaicScratch(temp_path) as scratch:
@@ -355,7 +405,7 @@ def main():
                 flush=True,
             )
 
-            if create_mosaic(images, metadata, output_folder, temp_path):
+            if create_mosaic(images, metadata, output_folder, temp_path, gpu):
                 success += 1
             else:
                 failed += 1

@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,8 @@ from unittest.mock import Mock, patch
 
 import psutil
 from streamlit.testing.v1 import AppTest
+
+from core.gpu_monitor import GPUUtilizationError
 
 
 class MosaicPageTests(unittest.TestCase):
@@ -152,7 +155,12 @@ class MosaicPageTests(unittest.TestCase):
                 "__exit__": lambda self, *args: None,
             })()
             with patch("subprocess.Popen", return_value=process) as run:
+                self.assertFalse(app.selectbox)
                 app.button[0].click().run()
+                run.assert_not_called()
+                app.selectbox[0].select("Haute qualité (1,5×, 66,7 %)")
+                app.checkbox[0].check()
+                app.button[-1].click().run()
 
             command = run.call_args.args[0]
             script = (
@@ -164,10 +172,66 @@ class MosaicPageTests(unittest.TestCase):
             self.assertEqual(command[1:3], ["-u", str(script)])
             self.assertEqual(command[3], str(Path(source).resolve()))
             self.assertEqual(
-                command[4:], ["--output", str(Path(output).resolve()), "--temp-dir", self.temp_directory]
+                command[4:], ["--output", str(Path(output).resolve()), "--temp-dir", self.temp_directory,
+                              "--reduction", "1.5", "--gzip2"]
             )
             self.assertTrue(any("Activité CPU — ROMAN" in item.value for item in app.markdown))
             self.assertTrue(app.success)
+            self.assertFalse(app.exception)
+
+    def test_mixed_folder_prompts_for_roman_options_only_after_selection(self):
+        from astropy.io import fits
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        with tempfile.TemporaryDirectory() as source:
+            (Path(source) / "image_i2d.fits").touch()
+            roman = Path(source) / "image_cal.fits"
+            fits.PrimaryHDU(header=fits.Header({
+                "ROMCONV": True, "TELESCOP": "ROMAN"
+            })).writeto(roman)
+            app = AppTest.from_file(str(page)).run()
+            app.text_input[0].set_value(source)
+            process = type("Process", (), {
+                "pid": os.getpid(),
+                "stdout": StringIO("Traitement terminé\n"),
+                "wait": lambda self: 0,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *args: None,
+            })()
+            with patch("subprocess.Popen", return_value=process) as run:
+                app.button[0].click().run()
+                self.assertFalse(app.selectbox)
+                app.radio[0].set_value("JWST").run()
+                self.assertFalse(app.selectbox)
+                app.radio[0].set_value("ROMAN").run()
+                run.assert_not_called()
+                self.assertTrue(app.selectbox)
+                elements = list(app.main)
+                radio_index = next(i for i, element in enumerate(elements) if element.type == "radio")
+                options_index = next(i for i, element in enumerate(elements) if element.type == "selectbox")
+                launch_index = next(
+                    i for i, element in enumerate(elements)
+                    if element.type == "button" and element.label == "Lancer le traitement sélectionné"
+                )
+                self.assertLess(radio_index, options_index)
+                self.assertLess(options_index, launch_index)
+                app.radio[0].set_value("JWST").run()
+                self.assertFalse(app.selectbox)
+                app.radio[0].set_value("ROMAN").run()
+                app.button[1].click().run()
+                run.assert_called_once()
+                command = run.call_args.args[0]
+                self.assertEqual(Path(command[2]).name, "ROMAN_Mosaic.py")
+                self.assertEqual(command[-2:], ["--reduction", "2"])
+                self.assertTrue(app.success)
+
+                run.reset_mock()
+                app.button[0].click().run()
+                app.radio[0].set_value("ROMAN").run()
+                roman.unlink()
+                app.button[1].click().run()
+                run.assert_not_called()
+            self.assertTrue(any("Aucune image ROMAN" in e.value for e in app.error))
             self.assertFalse(app.exception)
 
     def test_empty_folder_reports_no_supported_images(self):
@@ -347,6 +411,97 @@ class MosaicPageTests(unittest.TestCase):
                 self.assertTrue(any("Mesure CPU indisponible" in item.value for item in app.warning))
                 self.assertTrue(app.success)
                 self.assertFalse(app.exception)
+
+    def test_jwst_timer_and_gpu_chart_update_next_to_cpu(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        for marker, expected_device in (("CPU", None), ("GPU:Test GPU", "Test GPU")):
+            with self.subTest(mode=marker), tempfile.TemporaryDirectory() as source:
+                app = AppTest.from_file(str(page)).run()
+                (Path(source) / "image_i2d.fits").touch()
+                app.text_input[0].set_value(source)
+
+                def slow_output():
+                    yield f"MOSAIC_GPU_DEVICE:{marker}\n"
+                    time.sleep(1.2)
+                    yield "Traitement terminé\n"
+
+                process = type("Process", (), {
+                    "pid": 12345,
+                    "stdout": slow_output(),
+                    "wait": lambda self: 0,
+                    "__enter__": lambda self: self,
+                    "__exit__": lambda self, *args: None,
+                })()
+                cpu = Mock()
+                cpu.cpu_percent.side_effect = [0.0, 137.5]
+                gpu = Mock()
+                gpu.name = "Test GPU"
+                gpu.utilization.side_effect = [11, 42]
+                with patch("subprocess.Popen", return_value=process), patch(
+                    "psutil.Process", return_value=cpu
+                ), patch("core.gpu_monitor.NvidiaGPUMonitor", return_value=gpu) as monitor:
+                    app.button[0].click().run(timeout=10)
+
+                monitor.assert_called_once_with(expected_device)
+                gpu.close.assert_called_once()
+                columns = app.get("column")
+                self.assertEqual(len(columns), 2)
+                self.assertTrue(any("Activité CPU" in item.value for item in columns[0].get("markdown")))
+                gpu_chart = next(item.value for item in columns[1].get("markdown") if "Activité GPU" in item.value)
+                self.assertIn("42.0 %", gpu_chart)
+                self.assertIn("utilisation globale, tous processus", gpu_chart)
+                self.assertIn("Test GPU", gpu_chart)
+                timer = next(item.value for item in app.markdown if "Temps total" in item.value)
+                match = re.search(r"(\d+):(\d+):(\d+\.\d+)", timer)
+                self.assertIsNotNone(match)
+                self.assertGreaterEqual(float(match.group(3)), 1.1)
+                self.assertFalse(any("MOSAIC_GPU_DEVICE:" in item.value for item in app.markdown))
+                self.assertFalse(app.exception)
+                self.assertTrue(app.success)
+
+    def test_gpu_measurement_failure_does_not_stop_jwst(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        with tempfile.TemporaryDirectory() as source:
+            app = AppTest.from_file(str(page)).run()
+            (Path(source) / "image_i2d.fits").touch()
+            app.text_input[0].set_value(source)
+            process = type("Process", (), {
+                "pid": os.getpid(),
+                "stdout": StringIO("MOSAIC_GPU_DEVICE:GPU:Test GPU\nTraitement terminé\n"),
+                "wait": lambda self: 0,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *args: None,
+            })()
+            with patch("subprocess.Popen", return_value=process), patch(
+                "core.gpu_monitor.NvidiaGPUMonitor",
+                side_effect=GPUUtilizationError("NVML absent"),
+            ):
+                app.button[0].click().run()
+            self.assertTrue(any("NVML absent" in item.value for item in app.warning))
+            self.assertTrue(any("Indisponible" in item.value for item in app.markdown))
+            self.assertTrue(any("Temps total" in item.value for item in app.markdown))
+            self.assertTrue(app.success)
+            self.assertFalse(app.exception)
+
+    def test_jwst_failure_still_displays_final_elapsed_time(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        with tempfile.TemporaryDirectory() as source:
+            app = AppTest.from_file(str(page)).run()
+            (Path(source) / "image_i2d.fits").touch()
+            app.text_input[0].set_value(source)
+            process = type("Process", (), {
+                "pid": os.getpid(),
+                "stdout": StringIO("Échec du traitement\n"),
+                "wait": lambda self: 1,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *args: None,
+            })()
+            with patch("subprocess.Popen", return_value=process):
+                app.button[0].click().run()
+            self.assertTrue(any("Temps total" in item.value for item in app.markdown))
+            self.assertTrue(any("a échoué" in item.value for item in app.error))
+            self.assertFalse(app.success)
+            self.assertFalse(app.exception)
 
 
 if __name__ == "__main__":

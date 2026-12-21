@@ -8,9 +8,11 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+from core.hardware import GPUResult, HardwareReport
 from core.mast import DEFAULT_DOWNLOAD_DIR
 from core.siril import (
-    DEFAULT_MOSAIC_TEMP_DIRECTORY, get_data_directory, get_mosaic_temp_directory,
+    DEFAULT_MOSAIC_TEMP_DIRECTORY, get_data_directory, get_mosaic_compute_mode,
+    get_mosaic_temp_directory,
     load_siril_gui_config, save_siril_settings,
 )
 
@@ -25,6 +27,7 @@ class ConfigurationTests(unittest.TestCase):
             path.chmod(0o640)
             with patch("core.siril.CONFIG_PATH", path):
                 self.assertEqual(get_data_directory(), DEFAULT_DOWNLOAD_DIR)
+                self.assertEqual(get_mosaic_compute_mode(), "cpu")
                 self.assertEqual(
                     get_mosaic_temp_directory(),
                     str(Path(DEFAULT_MOSAIC_TEMP_DIRECTORY).expanduser().resolve()),
@@ -68,6 +71,7 @@ class ConfigurationTests(unittest.TestCase):
                     "siril_args": ["run", "org.siril.Siril"],
                     "data_directory": str(directory),
                     "mosaic_temp_directory": str(temporary),
+                    "mosaic_compute_mode": "cpu",
                     "other": True,
                 })
                 for invalid in ("[", '[1]'):
@@ -120,6 +124,58 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertFalse(app.exception)
                     self.assertTrue(any("dossier de données" in error.value for error in app.error))
 
+    def test_hardware_test_and_gpu_mode_are_validated_and_persisted(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/configuration.py"
+        failed = HardwareReport(
+            "CPU test", 4, 8 * 1024**3, None,
+            (GPUResult("GPU test", 4 * 1024**3, "pilote indisponible"),), (),
+        )
+        available = HardwareReport(
+            "CPU test", 4, 8 * 1024**3, None,
+            (GPUResult("GPU test", 4 * 1024**3, None),), (),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            original = {"siril_path": "siril", "siril_args": [], "other": True}
+            path.write_text(json.dumps(original), encoding="utf-8")
+            with patch("core.siril.CONFIG_PATH", path), patch(
+                "core.hardware.check_hardware", return_value=failed
+            ) as check:
+                app = AppTest.from_file(str(page)).run()
+                next(b for b in app.button if b.label == "Tester le matériel").click().run()
+                self.assertTrue(any("CPU test" in item.value for item in app.markdown))
+                self.assertTrue(any("pilote indisponible" in item.value for item in app.warning))
+                app.radio[0].set_value("gpu")
+                app.button[0].click().run()
+                self.assertEqual(json.loads(path.read_text()), original)
+                self.assertTrue(any("aucun GPU OpenCL" in item.value for item in app.error))
+                self.assertEqual(check.call_count, 2)
+
+                check.return_value = available
+                app.button[0].click().run()
+                self.assertFalse(app.exception)
+                self.assertEqual(json.loads(path.read_text())["mosaic_compute_mode"], "gpu")
+                self.assertTrue(any("test de calcul OpenCL réussi" in item.value for item in app.success))
+
+                reloaded = AppTest.from_file(str(page)).run()
+                self.assertEqual(reloaded.radio[0].value, "gpu")
+                reloaded.radio[0].set_value("cpu")
+                reloaded.button[0].click().run()
+                self.assertEqual(json.loads(path.read_text())["mosaic_compute_mode"], "cpu")
+                self.assertEqual(check.call_count, 3)
+
+    def test_invalid_compute_mode_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({"siril_path": "siril", "mosaic_compute_mode": "other"}))
+            with patch("core.siril.CONFIG_PATH", path):
+                with self.assertRaises(RuntimeError):
+                    get_mosaic_compute_mode()
+                before = path.read_text()
+                with self.assertRaises(ValueError):
+                    save_siril_settings("siril", [], mosaic_compute_mode="other")
+                self.assertEqual(path.read_text(), before)
+
     def test_mosaic_launch_uses_saved_temporary_directory(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
         with tempfile.TemporaryDirectory() as folder:
@@ -159,13 +215,13 @@ class ConfigurationTests(unittest.TestCase):
             with patch("core.siril.CONFIG_PATH", path):
                 app = AppTest.from_file(str(page)).run()
                 app.selectbox[0].select("Première").run()
-                self.assertTrue(app.button[2].disabled)
+                self.assertTrue(next(b for b in app.button if b.label == "Supprimer la palette").disabled)
                 app.text_input[3].set_value("Deuxième")
-                app.button[1].click().run()
+                next(b for b in app.button if b.label == "Renommer la palette").click().run()
                 self.assertTrue(app.error)
                 self.assertEqual(json.loads(path.read_text()), original)
                 app.text_input[3].set_value("Nouvelle")
-                app.button[1].click().run()
+                next(b for b in app.button if b.label == "Renommer la palette").click().run()
                 self.assertFalse(app.exception)
                 self.assertTrue(any("renommée" in item.value for item in app.success))
                 config = json.loads(path.read_text())
@@ -173,13 +229,13 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertNotIn("Première", config["personal_palettes"])
                 app.selectbox[0].select("Nouvelle").run()
                 app.checkbox[0].check().run()
-                self.assertFalse(app.button[2].disabled)
+                self.assertFalse(next(b for b in app.button if b.label == "Supprimer la palette").disabled)
                 app.selectbox[0].select("Deuxième").run()
                 self.assertFalse(app.checkbox[0].value)
-                self.assertTrue(app.button[2].disabled)
+                self.assertTrue(next(b for b in app.button if b.label == "Supprimer la palette").disabled)
                 app.selectbox[0].select("Nouvelle").run()
                 app.checkbox[0].check().run()
-                app.button[2].click().run()
+                next(b for b in app.button if b.label == "Supprimer la palette").click().run()
                 self.assertFalse(app.exception)
                 self.assertTrue(any("supprimée" in item.value for item in app.success))
                 config = json.loads(path.read_text())

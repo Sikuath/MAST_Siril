@@ -37,12 +37,25 @@ Sélectionner des fichiers avec 3 filtres différents.
   `_i2d.fits` valides et les assemble par cible, instrument, filtre, mode et
   unité. Les modes spectroscopiques sont ignorés. Par défaut, les mosaïques et
   leurs cartes d’empreinte sont enregistrées dans `MOSAICS_JWST`. Un dossier de
-  sortie personnalisé reçoit directement les résultats. Pendant le traitement,
-  un graphique affiche l’activité CPU du processus JWST : 100 % correspond à
-  un cœur logique ; plusieurs cœurs peuvent dépasser 100 %. Le GPU n’est pas mesuré.
-  Les images et tableaux de travail utilisent des fichiers temporaires sur
-  disque pour limiter la RAM ; configurez le dossier temporaire dans
-  **Configuration** et prévoyez de l'espace libre. La RAM n'est pas strictement limitée.
+  sortie personnalisé reçoit directement les résultats. Une relance peut écraser
+  les mosaïques de même nom. Pendant le traitement, un chronomètre mesure le temps
+  total, de son lancement à la fin de l'écriture. Deux graphiques affichent côte
+  à côte l'activité CPU du processus JWST et l'utilisation globale du GPU NVIDIA,
+  actualisées chaque seconde. Pour le CPU, 100 % correspond à un cœur logique ;
+  plusieurs cœurs peuvent dépasser 100 %. La mesure GPU utilise NVML et comprend
+  tous les processus, pas uniquement JWST ; elle est indisponible si NVML ou
+  l'identification de la carte échoue.
+  Choisissez le mode CPU ou GPU dans **Configuration**. En mode GPU, l'interpolation
+  et les transformations des WCS ICRS TAN sans distorsion utilisent OpenCL en
+  double précision. Pour les autres WCS (notamment SIP), les coordonnées sont
+  calculées sur CPU et l'interpolation reste sur GPU ; le terminal l'indique.
+  L'assemblage, les vérifications de précision et les entrées/sorties restent sur CPU.
+  Si aucun GPU compatible n'est utilisable, le traitement échoue sans bascule
+  automatique. Le gain de vitesse dépend des données.
+  Les images sont lues et les mosaïques assemblées par blocs. Les tableaux de
+  travail utilisent des fichiers temporaires sur disque : configurez leur dossier
+  dans **Configuration** et prévoyez suffisamment d'espace libre. La RAM et la
+  mémoire GPU ne disposent pas d'une limite globale stricte.
 - Dans **Recomposition et palettes**, sélectionnez trois mosaïques dans l’ordre
   des longueurs d’onde courte, moyenne et longue, alignez-les puis enregistrez
   les couches FITS. Les palettes produisent une image en fausses couleurs.

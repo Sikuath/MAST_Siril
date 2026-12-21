@@ -96,7 +96,10 @@ def _reproject_in_blocks(*args, **kwargs):
     return reproject_interp(*args, **kwargs)
 
 
-def coadd_on_disk(scratch, inputs, wcs, shape, weights=None):
+def coadd_on_disk(
+    scratch, inputs, wcs, shape, weights=None, reproject_function=None,
+    blank_pixel_value=0,
+):
     mosaic = scratch.array(shape, np.float64)
     footprint = scratch.array(shape, np.float64)
     return reproject_and_coadd(
@@ -106,7 +109,8 @@ def coadd_on_disk(scratch, inputs, wcs, shape, weights=None):
         input_weights=weights,
         output_array=mosaic,
         output_footprint=footprint,
-        reproject_function=_reproject_in_blocks,
+        reproject_function=reproject_function or _reproject_in_blocks,
+        blank_pixel_value=blank_pixel_value,
         combine_function="mean",
         intermediate_memmap=True,
         block_sizes=[BLOCK_SIZE] * len(inputs),

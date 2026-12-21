@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import math
 import re
 import sys
 from collections import defaultdict
@@ -10,13 +11,15 @@ import numpy as np
 import roman_datamodels
 from astropy.io import fits
 from astropy.wcs import WCS
+from astropy.wcs.utils import pixel_to_pixel
+from reproject import reproject_exact
 from reproject.mosaicking import find_optimal_celestial_wcs
 from roman_datamodels.datamodels import ImageModel
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core.mosaic_memory import (
-    MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
+    BLOCK_SIZE, MosaicScratch, MosaicScratchError, coadd_on_disk, mosaic_temporary_directory,
     write_float32_fits,
 )
 from core.siril import get_mosaic_temp_directory
@@ -66,7 +69,7 @@ def load_roman_image(filename, scratch=None):
         return None, "Type de produit Roman non pris en charge"
 
     try:
-        with fits.open(filename, memmap=False) as hdul:
+        with fits.open(filename, memmap=True) as hdul:
             hdu = hdul[0]
             header = hdu.header
             if header.get("ROMCONV") is not True:
@@ -79,7 +82,11 @@ def load_roman_image(filename, scratch=None):
             data = np.asarray(hdu.data)
             if data.ndim != 2:
                 return None, f"Image non 2D ({data.ndim} dimensions)"
-            if not np.isfinite(data).any():
+            if not any(
+                np.isfinite(data[y:y + BLOCK_SIZE[0], x:x + BLOCK_SIZE[1]]).any()
+                for y in range(0, data.shape[0], BLOCK_SIZE[0])
+                for x in range(0, data.shape[1], BLOCK_SIZE[1])
+            ):
                 return None, "Image vide ou valeurs invalides"
 
             wcs = WCS(header).celestial
@@ -100,10 +107,12 @@ def load_roman_image(filename, scratch=None):
                 "filter": get_header_value(header, "FILTER"),
                 "unit": get_header_value(header, "BUNIT"),
                 "product_type": product_type,
+                "gwerrpx": header.get("GWERRPX"),
             }
-            data = data.astype(np.float32)
             if scratch is not None:
-                data = scratch.copy(data)
+                data = scratch.copy(data, dtype=np.float32)
+            else:
+                data = data.astype(np.float32)
             return {
                 "data": data,
                 "wcs": wcs,
@@ -175,12 +184,106 @@ def photometric_factor(image):
     return factor
 
 
-def create_mosaic(images, metadata, output_folder, temp_directory=None):
+def output_grid(images, reduction):
+    if reduction not in (1, 1.5, 2, 3):
+        raise ValueError("La réduction Roman doit être 1, 1.5, 2 ou 3.")
+    inputs = []
+    for image in images:
+        data = image["data"]
+        ymin, ymax, xmin, xmax = data.shape[0], 0, data.shape[1], 0
+        for y in range(0, data.shape[0], BLOCK_SIZE[0]):
+            for x in range(0, data.shape[1], BLOCK_SIZE[1]):
+                valid = np.isfinite(data[y:y + BLOCK_SIZE[0], x:x + BLOCK_SIZE[1]])
+                rows = np.flatnonzero(valid.any(axis=1))
+                columns = np.flatnonzero(valid.any(axis=0))
+                if rows.size:
+                    ymin = min(ymin, y + rows[0])
+                    ymax = max(ymax, y + rows[-1] + 1)
+                    xmin = min(xmin, x + columns[0])
+                    xmax = max(xmax, x + columns[-1] + 1)
+        if ymax <= ymin:
+            raise ValueError(f"Image sans données valides : {image['filename']}")
+        slices = (slice(ymin, ymax), slice(xmin, xmax))
+        inputs.append(((ymax - ymin, xmax - xmin), image["wcs"].slice(slices)))
+    wcs, shape = find_optimal_celestial_wcs(inputs, auto_rotate=True)
+    bounds = [-0.5, shape[1] - 0.5, -0.5, shape[0] - 0.5]
+    for (height, width), input_wcs in inputs:
+        x = np.linspace(-0.5, width - 0.5, 65)
+        y = np.linspace(-0.5, height - 0.5, 65)
+        edge_x = np.concatenate((x, x, np.full_like(y, -0.5), np.full_like(y, width - 0.5)))
+        edge_y = np.concatenate((np.full_like(x, -0.5), np.full_like(x, height - 0.5), y, y))
+        projected_x, projected_y = pixel_to_pixel(input_wcs, wcs, edge_x, edge_y)
+        if not np.isfinite(projected_x).all() or not np.isfinite(projected_y).all():
+            raise ValueError("Impossible de délimiter le champ céleste Roman.")
+        bounds[0] = min(bounds[0], float(projected_x.min()))
+        bounds[1] = max(bounds[1], float(projected_x.max()))
+        bounds[2] = min(bounds[2], float(projected_y.min()))
+        bounds[3] = max(bounds[3], float(projected_y.max()))
+    left = math.floor(bounds[0] + 0.5)
+    bottom = math.floor(bounds[2] + 0.5)
+    wcs.wcs.crpix -= [left, bottom]
+    shape = (math.ceil(bounds[3] - bottom + 0.5), math.ceil(bounds[1] - left + 0.5))
+    native_shape = shape
+    wcs.wcs.crpix = (wcs.wcs.crpix - 0.5) / reduction + 0.5
+    wcs.wcs.cdelt *= reduction
+    # The native bounds are rounded by reproject; one extra native pixel
+    # prevents losing a partially covered edge when scaling the grid.
+    shape = tuple(max(1, math.ceil((size + 1) / reduction)) for size in shape)
+    print(
+        f"Estimation float32 par couche (hors empreinte) : "
+        f"{math.prod(native_shape) * 4 / 1e6:.1f} Mo à la résolution native, "
+        f"{math.prod(shape) * 4 / 1e6:.1f} Mo après réduction."
+    )
+    return wcs, shape
+
+
+def reproject_valid_mean(scratch):
+    def project(input_data, output_projection, **kwargs):
+        data, wcs = input_data
+        has_invalid = any(
+            not np.isfinite(data[y:y + BLOCK_SIZE[0], x:x + BLOCK_SIZE[1]]).all()
+            for y in range(0, data.shape[0], BLOCK_SIZE[0])
+            for x in range(0, data.shape[1], BLOCK_SIZE[1])
+        )
+        if not has_invalid:
+            return reproject_exact(input_data, output_projection, **kwargs)
+        clean = scratch.array(data.shape, np.float32)
+        mask = scratch.array(data.shape, np.float32)
+        for y in range(0, data.shape[0], BLOCK_SIZE[0]):
+            for x in range(0, data.shape[1], BLOCK_SIZE[1]):
+                block = (slice(y, y + BLOCK_SIZE[0]), slice(x, x + BLOCK_SIZE[1]))
+                valid = np.isfinite(data[block])
+                clean[block] = np.where(valid, data[block], 0)
+                mask[block] = valid
+        array, footprint = reproject_exact((clean, wcs), output_projection, **kwargs)
+        mask_kwargs = {
+            key: value for key, value in kwargs.items()
+            if key not in ("output_array", "output_footprint", "return_footprint")
+        }
+        coverage = scratch.array(array.shape, np.float32)
+        reproject_exact(
+            (mask, wcs), output_projection, output_array=coverage,
+            return_footprint=False, **mask_kwargs,
+        )
+        for y in range(0, array.shape[0], BLOCK_SIZE[0]):
+            for x in range(0, array.shape[1], BLOCK_SIZE[1]):
+                block = (slice(y, y + BLOCK_SIZE[0]), slice(x, x + BLOCK_SIZE[1]))
+                weight = coverage[block]
+                np.divide(array[block], weight, out=array[block], where=weight > 0)
+                footprint[block] *= weight
+        return array, footprint
+    return project
+
+
+def create_mosaic(
+    images, metadata, output_folder, temp_directory=None, reduction=2,
+    grid=None, compress=False,
+):
     with MosaicScratch(temp_directory or output_folder) as scratch:
-        return _create_mosaic(images, metadata, output_folder, scratch)
+        return _create_mosaic(images, metadata, output_folder, scratch, reduction, grid, compress)
 
 
-def _create_mosaic(images, metadata, output_folder, scratch):
+def _create_mosaic(images, metadata, output_folder, scratch, reduction, grid, compress):
     product_type, target, instrument, filter_name, unit = metadata
     detectors = sorted({image["metadata"]["detector"] for image in images})
     detector = detectors[0] if len(detectors) == 1 else "MULTIPLE"
@@ -207,10 +310,15 @@ def _create_mosaic(images, metadata, output_folder, scratch):
         else:
             raise ValueError(f"Unité Roman non prise en charge : {unit}.")
         print("Calcul de la grille céleste commune...")
-        wcs_out, shape_out = find_optimal_celestial_wcs(inputs, auto_rotate=True)
+        wcs_out, shape_out = grid if grid is not None else output_grid(images, reduction)
         print(f"Dimensions : {shape_out}")
+        print(f"Réduction : {reduction}x ; estimation float32 par fichier : {math.prod(shape_out) * 4 / 1e6:.1f} Mo")
         print("Reprojection et assemblage...")
-        mosaic, footprint = coadd_on_disk(scratch, inputs, wcs_out, shape_out)
+        mosaic, footprint = coadd_on_disk(
+            scratch, inputs, wcs_out, shape_out,
+            reproject_function=reproject_valid_mean(scratch),
+            blank_pixel_value=np.nan,
+        )
 
         filename = "_".join(
             (
@@ -233,17 +341,37 @@ def _create_mosaic(images, metadata, output_folder, scratch):
         header["BUNIT"] = output_unit
         header["PRODTYPE"] = product_type
         header["NCOMBINE"] = len(images)
+        header["REDUCT"] = (reduction, "Roman spatial reduction factor")
+        errors = [image["metadata"].get("gwerrpx") for image in images]
+        if all(isinstance(error, (int, float)) and np.isfinite(error) for error in errors):
+            header["GWERRPX"] = (max(errors), "Max source GWCS/FITS error in source pixels")
         header.add_history(f"Roman detectors: {', '.join(detectors)}")
+        header.add_history("Reprojected using spherical area-weighted means.")
+        for image in images:
+            header.add_history(f"Input Roman FITS: {image['filename'].name}")
         if factors:
             header.add_history("Roman photometric calibration DN/s to MJy/sr; no sky matching.")
             for image, factor in zip(images, factors):
                 header.add_history(f"PHOTMJSR {image['filename'].name}: {factor:.12g}")
         header.add_history("Mosaic generated automatically by MAST_Siril.")
 
-        write_float32_fits(scratch, mosaic, header, output_file)
+        def write(data, image_header, path):
+            if compress:
+                output = scratch.copy(data, dtype=np.float32)
+                fits.HDUList([
+                    fits.PrimaryHDU(),
+                    fits.CompImageHDU(
+                        data=output, header=image_header, compression_type="GZIP_2",
+                        quantize_level=0,
+                    ),
+                ]).writeto(path, overwrite=True)
+            else:
+                write_float32_fits(scratch, data, image_header, path)
+
+        write(mosaic, header, output_file)
         footprint_header = header.copy()
         footprint_header["BUNIT"] = "1"
-        write_float32_fits(scratch, footprint, footprint_header, footprint_file)
+        write(footprint, footprint_header, footprint_file)
         print(f"Mosaïque créée : {output_file.name}")
         return True
     except Exception as error:
@@ -258,6 +386,9 @@ def main():
     parser.add_argument("folder", help="Dossier contenant les images FITS Roman.")
     parser.add_argument("--output", help="Dossier de sortie (facultatif).")
     parser.add_argument("--temp-dir", help="Dossier temporaire (par défaut : configuration).")
+    parser.add_argument("--reduction", type=float, choices=(1, 1.5, 2, 3), default=2,
+                        help="Facteur de réduction spatiale (défaut : 2).")
+    parser.add_argument("--gzip2", action="store_true", help="Compression FITS GZIP2 sans quantification.")
     args = parser.parse_args()
 
     source_folder = Path(args.folder).expanduser().resolve()
@@ -283,11 +414,36 @@ def main():
         print(f"Dossier temporaire : {temp_path}")
         groups, ignored = discover_images(source_folder, scratch)
         print(f"\nGroupes identifiés : {len(groups)}")
+        grid_images = defaultdict(list)
+        output_groups = defaultdict(list)
+        for (product, target, instrument, _filter, _unit), images in groups.items():
+            grid_images[(target, instrument)].extend(images)
+            output_groups[(product, target, instrument, _filter)].append(_unit)
+        grids = {}
+        grid_errors = {}
+        for key, images in grid_images.items():
+            try:
+                grids[key] = output_grid(images, args.reduction)
+                count = sum(1 for metadata in groups if metadata[1:3] == key)
+                size = math.prod(grids[key][1]) * 4 * count / 1e6
+                print(f"Estimation pour {count} couche(s) {key} : {size:.1f} Mo hors empreintes et compression.")
+            except Exception as error:
+                grid_errors[key] = str(error)
         success = 0
         failed = 0
         for index, (metadata, images) in enumerate(groups.items(), 1):
             print(f"MOSAIC_PROGRESS:CREATE:{index}:{len(groups)}", flush=True)
-            if create_mosaic(images, metadata, output_folder, temp_path):
+            grid_key = metadata[1:3]
+            if len(output_groups[metadata[:4]]) > 1:
+                print(f"ERREUR : unités multiples pour la même sortie {metadata[:4]}; traitement arrêté pour ce groupe.")
+                failed += 1
+            elif grid_key in grid_errors:
+                print(f"ERREUR grille commune {grid_key} : {grid_errors[grid_key]}")
+                failed += 1
+            elif create_mosaic(
+                images, metadata, output_folder, temp_path, args.reduction,
+                grids[grid_key], args.gzip2,
+            ):
                 success += 1
             else:
                 failed += 1

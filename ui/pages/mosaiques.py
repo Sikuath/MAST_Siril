@@ -13,6 +13,7 @@ import psutil
 import streamlit as st
 from astropy.io import fits
 
+from core.gpu_monitor import GPUUtilizationError, NvidiaGPUMonitor
 from core.siril import get_data_directory, get_mosaic_temp_directory
 
 
@@ -68,12 +69,17 @@ def detect_telescopes(source):
 
 def run_mosaic(
     source, telescope, output_folder=None, on_line=None, on_progress=None,
-    on_cpu_usage=None, on_cpu_error=None,
+    on_cpu_usage=None, on_cpu_error=None, roman_reduction=2, roman_compress=False,
+    on_gpu_usage=None, on_gpu_error=None, on_tick=None,
 ):
     command = [sys.executable, "-u", str(MOSAIC_SCRIPTS[telescope]), str(source)]
     if output_folder:
         command.extend(["--output", str(Path(output_folder).expanduser().resolve())])
     command.extend(["--temp-dir", get_mosaic_temp_directory()])
+    if telescope == "ROMAN":
+        command.extend(["--reduction", str(roman_reduction)])
+        if roman_compress:
+            command.append("--gzip2")
 
     with subprocess.Popen(
         command,
@@ -86,8 +92,31 @@ def run_mosaic(
     ) as process:
         if process.stdout is None:
             raise RuntimeError("Impossible de lire la sortie du script mosaïque.")
+        gpu_monitor = None
+
+        def gpu_error(exc):
+            if on_gpu_error:
+                on_gpu_error(f"Mesure GPU indisponible : {exc}")
+
+        def close_gpu():
+            nonlocal gpu_monitor
+            if gpu_monitor is not None:
+                try:
+                    gpu_monitor.close()
+                except GPUUtilizationError as exc:
+                    gpu_error(exc)
+                gpu_monitor = None
+
+        def sample_gpu():
+            if gpu_monitor is not None:
+                try:
+                    on_gpu_usage(gpu_monitor.utilization(), gpu_monitor.name)
+                except GPUUtilizationError as exc:
+                    gpu_error(exc)
+                    close_gpu()
 
         def display_output(output_line):
+            nonlocal gpu_monitor
             line = output_line.rstrip("\r\n")
             progress = re.fullmatch(
                 r"MOSAIC_PROGRESS:(SCAN|CREATE):(\d+):(\d+)", line
@@ -99,21 +128,35 @@ def run_mosaic(
                         int(progress.group(2)),
                         int(progress.group(3)),
                     )
+            elif line.startswith("MOSAIC_GPU_DEVICE:"):
+                device = line.removeprefix("MOSAIC_GPU_DEVICE:")
+                if on_gpu_usage is not None:
+                    try:
+                        if device != "CPU" and not device.startswith("GPU:"):
+                            raise GPUUtilizationError("identifiant du GPU invalide")
+                        gpu_monitor = NvidiaGPUMonitor(
+                            None if device == "CPU" else device.removeprefix("GPU:")
+                        )
+                    except GPUUtilizationError as exc:
+                        gpu_error(exc)
+                    else:
+                        sample_gpu()
             elif on_line:
                 on_line(line)
 
-        if on_cpu_usage is None:
+        if on_cpu_usage is None and on_gpu_usage is None and on_tick is None:
             for output_line in process.stdout:
                 display_output(output_line)
             return process.wait()
 
-        try:
-            monitored_process = psutil.Process(process.pid)
-            monitored_process.cpu_percent(interval=None)
-        except psutil.Error as exc:
-            monitored_process = None
-            if on_cpu_error:
-                on_cpu_error(f"Mesure CPU indisponible : {exc}")
+        monitored_process = None
+        if on_cpu_usage is not None:
+            try:
+                monitored_process = psutil.Process(process.pid)
+                monitored_process.cpu_percent(interval=None)
+            except psutil.Error as exc:
+                if on_cpu_error:
+                    on_cpu_error(f"Mesure CPU indisponible : {exc}")
 
         lines = queue.Queue()
 
@@ -129,31 +172,58 @@ def run_mosaic(
         reader = threading.Thread(target=read_output, daemon=True)
         reader.start()
         next_sample = time.monotonic() + 1
-        while True:
-            timeout = max(0, next_sample - time.monotonic())
-            try:
-                kind, value = lines.get(timeout=timeout)
-            except queue.Empty:
-                kind, value = None, None
-            if kind == "end":
-                break
-            if kind == "error":
-                raise value
-            if kind == "line":
-                display_output(value)
-            if time.monotonic() >= next_sample:
-                if monitored_process is not None:
-                    try:
-                        on_cpu_usage(monitored_process.cpu_percent(interval=None))
-                    except psutil.Error as exc:
-                        monitored_process = None
-                        if on_cpu_error:
-                            on_cpu_error(f"Mesure CPU indisponible : {exc}")
-                next_sample = time.monotonic() + 1
-        reader.join()
-        return process.wait()
+        try:
+            while True:
+                timeout = max(0, next_sample - time.monotonic())
+                try:
+                    kind, value = lines.get(timeout=timeout)
+                except queue.Empty:
+                    kind, value = None, None
+                if kind == "end":
+                    break
+                if kind == "error":
+                    raise value
+                if kind == "line":
+                    display_output(value)
+                if time.monotonic() >= next_sample:
+                    if monitored_process is not None:
+                        try:
+                            on_cpu_usage(monitored_process.cpu_percent(interval=None))
+                        except psutil.Error as exc:
+                            monitored_process = None
+                            if on_cpu_error:
+                                on_cpu_error(f"Mesure CPU indisponible : {exc}")
+                    sample_gpu()
+                    if on_tick:
+                        on_tick()
+                    next_sample = time.monotonic() + 1
+            reader.join()
+            return process.wait()
+        finally:
+            close_gpu()
 
 
+def configure_roman_mosaic():
+    st.subheader("Optimisation Roman")
+    roman_reduction = st.selectbox(
+        "Réduction de résolution",
+        (1, 1.5, 2, 3),
+        index=2,
+        key="mosaic_roman_reduction",
+        format_func=lambda value: {
+            1: "Native (100 %)", 1.5: "Haute qualité (1,5×, 66,7 %)",
+            2: "Équilibré (2×, 50 %)", 3: "Léger (3×, 33,3 %)",
+        }[value],
+    )
+    st.checkbox(
+        "Compression FITS GZIP2 sans perte", value=False, key="mosaic_roman_compress"
+    )
+    st.caption(
+        "Moyenne surfacique, FITS float32 et WCS commun par cible et instrument. "
+        "La compression réduit le disque, pas nécessairement la RAM. "
+        f"Pixels et taille non compressée estimés : {100 / roman_reduction**2:.1f} % "
+        "de la grille native ; dimensions et empreintes peuvent modifier cette estimation."
+    )
 def render():
     st.title("🧩 Mosaïques")
     st.markdown(
@@ -180,19 +250,20 @@ def render():
         "Dossier de sortie (facultatif)",
         help=(
             "Par défaut, les mosaïques sont enregistrées dans MOSAICS_JWST (JWST) "
-            "et MOSAICS_HST (HST). Sinon, elles sont enregistrées directement "
+            "MOSAICS_HST (HST) et MOSAICS_ROMAN (Roman). Sinon, elles sont enregistrées directement "
             "dans le dossier choisi."
         ),
     )
-
     pending_source = st.session_state.get("mosaic_detection_source")
     if pending_source is not None and pending_source != source_folder:
         st.session_state.pop("mosaic_detection_source")
+        st.session_state.pop("mosaic_single_roman", None)
         pending_source = None
 
     telescope = None
     if st.button("🧩 Créer les mosaïques", type="primary"):
         st.session_state.pop("mosaic_detection_source", None)
+        st.session_state.pop("mosaic_single_roman", None)
         st.session_state.pop("mosaic_telescope_choice", None)
         pending_source = None
         try:
@@ -207,19 +278,26 @@ def render():
         except (OSError, ValueError, RuntimeError) as exc:
             st.error(f"Impossible de lancer la création des mosaïques : {exc}")
             return
-        if len(telescopes) == 1:
+        if len(telescopes) == 1 and telescopes[0] != "ROMAN":
             telescope = telescopes[0]
         else:
             pending_source = source_folder
             st.session_state["mosaic_detection_source"] = source_folder
+            st.session_state["mosaic_single_roman"] = len(telescopes) == 1
 
     if pending_source is not None:
-        choice = st.radio(
-            "Plusieurs télescopes détectés : lequel traiter ?",
-            list(MOSAIC_SCRIPTS),
-            index=None,
-            key="mosaic_telescope_choice",
-        )
+        if st.session_state.get("mosaic_single_roman"):
+            st.write("Télescope détecté : Roman")
+            choice = "ROMAN"
+        else:
+            choice = st.radio(
+                "Plusieurs télescopes détectés : lequel traiter ?",
+                list(MOSAIC_SCRIPTS),
+                index=None,
+                key="mosaic_telescope_choice",
+            )
+        if choice == "ROMAN":
+            configure_roman_mosaic()
         if st.button("Lancer le traitement sélectionné"):
             if choice is None:
                 st.warning("Choisissez un télescope à traiter.")
@@ -237,13 +315,23 @@ def render():
                 return
             telescope = choice
             st.session_state.pop("mosaic_detection_source", None)
+            st.session_state.pop("mosaic_single_roman", None)
 
     if telescope is not None:
         progress_bar = st.progress(0, text="Préparation du traitement…")
-        cpu_chart = st.empty()
+        if telescope == "JWST":
+            timer = st.empty()
+            cpu_column, gpu_column = st.columns(2)
+            cpu_chart = cpu_column.empty()
+            gpu_chart = gpu_column.empty()
+        else:
+            cpu_chart = st.empty()
         terminal = st.empty()
         terminal_lines = []
         cpu_samples = deque(maxlen=30)
+        gpu_samples = deque(maxlen=30)
+        gpu_name = None
+        gpu_unavailable = False
 
         def display_cpu(usage=None, finished=False):
             if usage is not None:
@@ -271,6 +359,40 @@ def render():
                 unsafe_allow_html=True,
             )
 
+        def display_gpu(usage=None, name=None, finished=False):
+            nonlocal gpu_name
+            if usage is not None:
+                gpu_samples.append(usage)
+                gpu_name = name
+            status = "Indisponible" if gpu_unavailable else ("Terminé" if finished else "En cours")
+            if gpu_samples:
+                bars = "".join(
+                    f'<span style="height:{max(2, value):.1f}%"></span>'
+                    for value in gpu_samples
+                )
+                value = f"{gpu_samples[-1]:.1f} %"
+            else:
+                bars = ""
+                value = "Aucune mesure disponible" if finished or gpu_unavailable else "En attente de mesure"
+            name_text = html.escape(gpu_name) if gpu_name else "GPU NVIDIA"
+            gpu_chart.markdown(
+                '<div class="mosaic-cpu-monitor mosaic-gpu-monitor">'
+                '<div class="mosaic-cpu-heading">'
+                f'<strong>Activité GPU — JWST</strong><span>{status}</span></div>'
+                f'<div class="mosaic-cpu-value">{value}</div>'
+                f'<div class="mosaic-cpu-chart mosaic-gpu-chart" aria-hidden="true">{bars}</div>'
+                '<div class="mosaic-cpu-caption">'
+                f"{name_text} · utilisation globale, tous processus · mesure chaque seconde"
+                "</div></div>",
+                unsafe_allow_html=True,
+            )
+
+        def display_gpu_error(message):
+            nonlocal gpu_unavailable
+            gpu_unavailable = True
+            st.warning(message)
+            display_gpu()
+
         def display_line(line):
             if line:
                 terminal_lines.append(line)
@@ -291,6 +413,21 @@ def render():
         display_line(f"\n--- Traitement {telescope} ---")
         progress_bar.progress(0, text=f"Préparation du traitement {telescope}…")
         display_cpu()
+        started = time.monotonic()
+        if telescope == "JWST":
+            display_gpu()
+
+            def display_timer(finished=False):
+                centiseconds = round((time.monotonic() - started) * 100)
+                hours, remainder = divmod(centiseconds, 360000)
+                minutes, remainder = divmod(remainder, 6000)
+                seconds, fraction = divmod(remainder, 100)
+                label = "Temps total" if finished else "Temps écoulé"
+                timer.markdown(
+                    f"⏱️ {label} : **{hours:02d}:{minutes:02d}:{seconds:02d}.{fraction:02d}**"
+                )
+
+            display_timer()
 
         def update_progress(phase, completed, total):
             if total <= 0 or not 0 <= completed <= total:
@@ -313,12 +450,24 @@ def render():
                 on_progress=update_progress,
                 on_cpu_usage=display_cpu,
                 on_cpu_error=st.warning,
+                on_gpu_usage=display_gpu if telescope == "JWST" else None,
+                on_gpu_error=display_gpu_error if telescope == "JWST" else None,
+                on_tick=display_timer if telescope == "JWST" else None,
+                roman_reduction=st.session_state.get("mosaic_roman_reduction", 2),
+                roman_compress=st.session_state.get("mosaic_roman_compress", False),
             )
         except (OSError, ValueError, RuntimeError) as exc:
             display_cpu(finished=True)
+            if telescope == "JWST":
+                display_gpu(finished=True)
             st.error(f"Impossible de lancer le traitement {telescope} : {exc}")
             return
+        finally:
+            if telescope == "JWST":
+                display_timer(finished=True)
         display_cpu(finished=True)
+        if telescope == "JWST":
+            display_gpu(finished=True)
         if return_code:
             st.error(
                 f"Le traitement des mosaïques {telescope} a échoué "

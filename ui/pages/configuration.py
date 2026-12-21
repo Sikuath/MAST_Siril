@@ -1,11 +1,14 @@
 import json
 
+import psutil
 import streamlit as st
 
+from core.hardware import check_hardware
 from core.palettes import delete_palette, load_palettes, rename_palette
 from core.siril import (
     CONFIG_PATH,
     get_data_directory,
+    get_mosaic_compute_mode,
     get_mosaic_temp_directory,
     load_siril_settings,
     save_siril_settings,
@@ -19,6 +22,7 @@ def render():
         config = load_siril_settings()
         data_directory = get_data_directory()
         mosaic_temp_directory = get_mosaic_temp_directory()
+        mosaic_compute_mode = get_mosaic_compute_mode()
     except RuntimeError as exc:
         st.error(str(exc))
         return
@@ -26,6 +30,7 @@ def render():
     st.session_state.setdefault("siril_settings_executable", config["siril_path"])
     st.session_state.setdefault("settings_data_directory", data_directory)
     st.session_state.setdefault("settings_mosaic_temp_directory", mosaic_temp_directory)
+    st.session_state.setdefault("settings_mosaic_compute_mode", mosaic_compute_mode)
     st.session_state.setdefault(
         "siril_settings_arguments",
         json.dumps(config.get("siril_args", []), ensure_ascii=False),
@@ -56,6 +61,20 @@ def render():
             width=600,
             help="Créé si nécessaire ; prévoyez suffisamment d'espace sur disque.",
         )
+        st.subheader("Mode de calcul des mosaïques")
+        compute_mode = st.radio(
+            "Mode de calcul souhaité",
+            ("cpu", "gpu"),
+            format_func=lambda value: {
+                "cpu": "Processeur uniquement (CPU)",
+                "gpu": "Carte graphique (GPU OpenCL)",
+            }[value],
+            key="settings_mosaic_compute_mode",
+        )
+        st.caption(
+            "Ce choix s'applique aux mosaïques JWST. HST et Roman utilisent "
+            "toujours le processeur. Le mode GPU JWST nécessite OpenCL en double précision."
+        )
         save = st.form_submit_button("Enregistrer la configuration", type="primary")
     if save:
         try:
@@ -63,12 +82,65 @@ def render():
         except json.JSONDecodeError as exc:
             st.error(f"Liste d'arguments JSON invalide : {exc}")
             return
+        can_save = True
+        if compute_mode == "gpu":
+            try:
+                report = check_hardware()
+            except (OSError, RuntimeError, psutil.Error) as exc:
+                st.session_state.pop("hardware_report", None)
+                st.error(f"Impossible de vérifier le matériel : {exc}")
+                can_save = False
+            else:
+                st.session_state["hardware_report"] = report
+                if not report.gpu_available:
+                    st.error(
+                        "Impossible d'enregistrer le mode GPU : aucun GPU OpenCL "
+                        "n'a réussi le test de calcul."
+                    )
+                    can_save = False
+        if can_save:
+            try:
+                save_siril_settings(
+                    executable, args, directory, temp_directory, compute_mode
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.error(f"Impossible d'enregistrer la configuration : {exc}")
+            else:
+                st.success("Configuration enregistrée.")
+
+    st.subheader("Vérification du matériel")
+    st.caption(
+        "Le test vérifie le matériel du serveur et exécute un petit calcul CPU "
+        "et, si possible, un calcul OpenCL sur chaque GPU détecté. "
+        "Un pilote OpenCL est nécessaire pour détecter les GPU."
+    )
+    if st.button("Tester le matériel"):
         try:
-            save_siril_settings(executable, args, directory, temp_directory)
-        except (OSError, RuntimeError, ValueError) as exc:
-            st.error(f"Impossible d'enregistrer la configuration : {exc}")
+            st.session_state["hardware_report"] = check_hardware()
+        except (OSError, RuntimeError, psutil.Error) as exc:
+            st.session_state.pop("hardware_report", None)
+            st.error(f"Impossible de vérifier le matériel : {exc}")
+    report = st.session_state.get("hardware_report")
+    if report is not None:
+        memory_gib = report.memory / 1024**3
+        st.write(
+            f"Processeur : {report.cpu} · cœurs logiques : "
+            f"{report.logical_cpus or 'inconnus'} · RAM : {memory_gib:.1f} Gio"
+        )
+        if report.cpu_error:
+            st.error(f"Test CPU échoué : {report.cpu_error}")
         else:
-            st.success("Configuration enregistrée.")
+            st.success("Test de calcul CPU réussi.")
+        for gpu in report.gpus:
+            memory = f" ({gpu.memory / 1024**3:.1f} Gio)" if gpu.memory is not None else ""
+            if gpu.error is not None:
+                st.warning(f"GPU {gpu.name}{memory} : test OpenCL échoué : {gpu.error}")
+            else:
+                st.success(f"GPU {gpu.name}{memory} : test de calcul OpenCL réussi.")
+        for error in report.opencl_errors:
+            st.warning(error)
+        if not report.gpus and not report.opencl_errors:
+            st.info("Aucun GPU OpenCL détecté ; vérifiez les pilotes du serveur.")
 
     st.subheader("Palettes personnelles")
     message = st.session_state.pop("palette_management_message", None)

@@ -55,6 +55,15 @@ class PaletteTests(unittest.TestCase):
                 for key, value in metadata.items():
                     header[key] = value
                 fits.writeto(root / name, np.ones((5, 5), dtype=np.float32), header)
+            roman_header = make_header()
+            roman_header.update({"TELESCOP": "ROMAN", "INSTRUME": "WFI", "FILTER": "F062"})
+            fits.HDUList([
+                fits.PrimaryHDU(),
+                fits.CompImageHDU(
+                    np.ones((5, 5), dtype=np.float32), header=roman_header,
+                    compression_type="GZIP_2", quantize_level=0,
+                ),
+            ]).writeto(root / "roman_mosaic.fits")
             (root / "broken_mosaic.fits").write_bytes(b"not fits")
             with patch("core.siril.CONFIG_PATH", config):
                 app = AppTest.from_file(str(page)).run()
@@ -69,6 +78,7 @@ class PaletteTests(unittest.TestCase):
                                 and row["Cibles indicatives"] == "Aucune cible renseignée" for row in rows))
             self.assertTrue(any(row["Filtre"] == "F502N"
                                 and row["Cibles indicatives"] == "Filtre ou instrument non identifié" for row in rows))
+            self.assertTrue(any("F062" in row["Filtre"] for row in rows))
             self.assertTrue(any(row["Filtre"] == "Non renseigné" for row in rows))
             self.assertTrue(any(row["Filtre"] == "En-tête illisible" for row in rows))
             self.assertTrue(app.warning)

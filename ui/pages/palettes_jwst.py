@@ -33,7 +33,11 @@ def format_file_size(size):
 
 @st.cache_data(show_spinner=False)
 def read_mosaic_header(path, size, modified_ns):
-    header = fits.getheader(path)
+    with fits.open(path, memmap=True) as hdul:
+        image = hdul[0]
+        if image.header.get("NAXIS") == 0 and len(hdul) > 1 and isinstance(hdul[1], fits.CompImageHDU):
+            image = hdul[1]
+        header = image.header
     return {
         key: header.get(key)
         for key in ("TELESCOP", "INSTRUME", "DETECTOR", "FILTER", "FILTER1", "FILTER2", "PUPIL")

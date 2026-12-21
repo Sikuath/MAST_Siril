@@ -59,6 +59,13 @@ def get_mosaic_temp_directory():
     return str(Path(directory.strip()).expanduser().resolve())
 
 
+def get_mosaic_compute_mode():
+    mode = _read_config().get("mosaic_compute_mode", "cpu")
+    if mode not in ("cpu", "gpu"):
+        raise RuntimeError("config.json doit définir un mode de calcul « cpu » ou « gpu ».")
+    return mode
+
+
 def _write_config(config):
     temporary_path = None
     try:
@@ -76,7 +83,9 @@ def _write_config(config):
             temporary_path.unlink()
 
 
-def save_siril_settings(executable, args, data_directory=None, mosaic_temp_directory=None):
+def save_siril_settings(
+    executable, args, data_directory=None, mosaic_temp_directory=None, mosaic_compute_mode=None,
+):
     if (
         not isinstance(executable, str) or not executable.strip()
         or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args)
@@ -92,6 +101,8 @@ def save_siril_settings(executable, args, data_directory=None, mosaic_temp_direc
         path = Path(mosaic_temp_directory.strip()).expanduser()
         if path.exists() and not path.is_dir():
             raise ValueError(f"Le dossier temporaire de mosaïques n'est pas un dossier : {path}")
+    if mosaic_compute_mode is not None and mosaic_compute_mode not in ("cpu", "gpu"):
+        raise ValueError("Le mode de calcul doit être « cpu » ou « gpu ».")
     with _CONFIG_LOCK:
         config = load_siril_settings()
         config["siril_path"] = executable.strip()
@@ -100,6 +111,8 @@ def save_siril_settings(executable, args, data_directory=None, mosaic_temp_direc
             config["data_directory"] = data_directory.strip()
         if mosaic_temp_directory is not None:
             config["mosaic_temp_directory"] = mosaic_temp_directory.strip()
+        if mosaic_compute_mode is not None:
+            config["mosaic_compute_mode"] = mosaic_compute_mode
         _write_config(config)
 
 

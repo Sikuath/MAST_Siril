@@ -7,5 +7,6 @@
     ],
     "data_directory": "/home/yoye/Astro/MAST",
     "mosaic_temp_directory": "/home/yoye/Astro/MAST/.cache",
-    "personal_palettes": {}
+    "personal_palettes": {},
+    "mosaic_compute_mode": "cpu"
 }

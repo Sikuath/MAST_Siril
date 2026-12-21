@@ -84,9 +84,24 @@ La configuration fournie utilise Flatpak sous Linux :
   "siril_path": "/usr/bin/flatpak",
   "siril_args": ["run", "--command=siril", "org.siril.Siril"],
   "data_directory": "~/Astro/MAST",
-  "mosaic_temp_directory": "~/.cache/MAST_Siril/mosaics"
+  "mosaic_temp_directory": "~/.cache/MAST_Siril/mosaics",
+  "mosaic_compute_mode": "cpu"
 }
 ```
+
+Dans **Configuration**, le bouton **Tester le matériel** vérifie le processeur,
+la mémoire et les GPU OpenCL disponibles sur le serveur. Il exécute un court
+calcul sur le CPU et sur chaque GPU OpenCL détecté ; ce test ne garantit pas
+la compatibilité ni les performances du traitement de mosaïque. Un pilote
+OpenCL fonctionnel est nécessaire pour détecter et tester un GPU ; une carte
+sans pilote OpenCL peut ne pas apparaître.
+
+Le mode de calcul souhaité est enregistré dans `mosaic_compute_mode` : `cpu`
+par défaut ou `gpu` si au moins un GPU réussit le test OpenCL au moment de
+l'enregistrement. Le choix est partagé entre les sessions et s'applique aux
+mosaïques JWST ; HST et Roman utilisent toujours le CPU. JWST exige un GPU
+OpenCL prenant en charge la double précision ; si aucun n'est utilisable,
+le traitement échoue explicitement, sans basculer automatiquement sur CPU.
 
 Si `siril` est installé directement et accessible dans le `PATH`, vous
 pouvez utiliser :
@@ -220,7 +235,16 @@ instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
 l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
 l’historique du script. Pendant le traitement, un graphique affiche
 chaque seconde l’activité CPU du processus : 100 % correspond à un cœur logique ; une
-utilisation de plusieurs cœurs peut dépasser 100 %. Il ne mesure pas le GPU.
+utilisation de plusieurs cœurs peut dépasser 100 %. Pour JWST, un chronomètre
+mesure la durée totale du lancement, jusqu'à la fin de l'écriture. Un graphique
+voisin affiche chaque seconde l'utilisation globale du GPU NVIDIA via NVML,
+en modes CPU et GPU ; il comprend donc aussi l'activité des autres processus.
+Si NVML est indisponible ou que la carte ne peut pas être identifiée sans
+ambiguïté, la mesure GPU est indiquée comme indisponible sans arrêter la mosaïque.
+Le mode GPU JWST utilise OpenCL pour l'interpolation et, pour les WCS ICRS TAN
+sans distorsion, les transformations de coordonnées par blocs. Les autres WCS
+restent calculés sur CPU ; le terminal le signale. L'assemblage et les entrées/sorties
+restent sur CPU. Le gain dépend des données et du matériel et n'est pas garanti.
 
 Le script autonome
 [`telescope/JWST/JWST_Mosaic.py`](./telescope/JWST/JWST_Mosaic.py) peut aussi
@@ -231,7 +255,8 @@ python telescope/JWST/JWST_Mosaic.py ~/Astro/MAST
 ```
 
 Il écrit les mosaïques dans le sous-dossier `MOSAICS_JWST` ; l'option `--output`
-permet de choisir un autre dossier. Le rapport final est affiché dans le
+permet de choisir un autre dossier. L'option `--compute-mode cpu` ou
+`--compute-mode gpu` remplace ponctuellement le mode enregistré. Le rapport final est affiché dans le
 terminal, sans créer de fichier de rapport. Le traitement n'est pas lancé
 automatiquement après le téléchargement.
 
