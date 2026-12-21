@@ -75,7 +75,7 @@ def pixel_scale(wcs):
     return float(np.sqrt(np.prod(np.abs(scales))))
 
 
-def align_mosaics(paths, channels=CHANNELS):
+def align_mosaics(paths, channels=CHANNELS, reprojector=None):
     if not channels or len(paths) != len(channels):
         if channels == CHANNELS:
             raise ValueError("Sélectionnez une mosaïque pour chaque canal LRVB.")
@@ -131,9 +131,17 @@ def align_mosaics(paths, channels=CHANNELS):
             if path == reference_path and scale_factor == 1:
                 aligned[path] = data
             else:
-                projected, footprint = reproject_interp(
-                    (data, wcs), reference_wcs, shape_out=output_shape
-                )
+                if reprojector is None:
+                    projected, footprint = reproject_interp(
+                        (data, wcs), reference_wcs, shape_out=output_shape
+                    )
+                else:
+                    try:
+                        projected, footprint = reprojector.reproject(
+                            (data, wcs), reference_wcs, shape_out=output_shape
+                        )
+                    except reprojector.cl.Error as exc:
+                        raise RuntimeError(f"Reprojection GPU impossible : {exc}") from exc
                 projected = np.asarray(projected, dtype=np.float32)
                 projected[footprint <= 0] = np.nan
                 aligned[path] = projected

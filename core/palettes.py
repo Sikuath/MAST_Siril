@@ -41,10 +41,12 @@ def validate_coefficients(coefficients):
     return tuple(float(value) for value in coefficients)
 
 
-def compose_palette(layers, coefficients):
+def compose_palette(layers, coefficients, gpu=None):
     coefficients = validate_coefficients(coefficients)
     if len(layers) != 3 or any(layer.shape != layers[0].shape for layer in layers):
         raise ValueError("Trois couches alignées sur la même grille sont nécessaires.")
+    if gpu is not None:
+        return gpu.compose(layers, coefficients)
     short, middle, long = layers
     r_long, r_middle, g_middle, g_short, b_short = coefficients
     rgb = np.empty((3, *short.shape), dtype=np.float32)

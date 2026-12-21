@@ -1,15 +1,19 @@
 import json
+import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from astropy.io import fits
-from astropy.wcs import WCS
+from astropy.wcs import Sip, WCS
 from streamlit.testing.v1 import AppTest
 
 from core.lrvb import align_mosaics
+from core.opencl_palette import OpenCLPalette
+from core.opencl_reproject import OpenCLReprojector
 from core.siril import save_siril_settings
 from core.palettes import (
     CHANNELS,
@@ -33,6 +37,160 @@ def make_object_header(object_name="M16", telescope="HST"):
 
 
 class PaletteTests(unittest.TestCase):
+    def gpu_helpers(self):
+        try:
+            reprojector = OpenCLReprojector()
+        except RuntimeError as exc:
+            self.skipTest(f"GPU OpenCL double précision indisponible : {exc}")
+        return reprojector, OpenCLPalette(reprojector)
+
+    def test_gpu_palette_matches_cpu_with_masks_and_bounded_blocks(self):
+        _, gpu = self.gpu_helpers()
+        gpu.block_pixels = 31
+        rng = np.random.default_rng(42)
+        layers = [rng.uniform(-20, 20, (20, 26)).astype(np.float32)[:, ::2] for _ in range(3)]
+        layers[0][1, 2] = np.nan
+        layers[1][3, 4] = np.inf
+        layers[2][5, 6] = -np.inf
+        for coefficients in (PRESETS["Équilibrée"], (0, 0, 1, 0, 1), (1, 1, 1, 1, 0)):
+            with self.subTest(coefficients=coefficients), np.errstate(invalid="ignore"):
+                expected = compose_palette(layers, coefficients)
+                actual = compose_palette(layers, coefficients, gpu=gpu)
+                np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
+                np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=True)
+
+    def test_gpu_alignment_and_palette_match_cpu_for_tan_and_distorted_wcs(self):
+        reprojector, gpu = self.gpu_helpers()
+        rng = np.random.default_rng(13)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = [root / f"{index}_mosaic.fits" for index in range(3)]
+            reference = make_object_header()
+            reference["CRPIX1"] = reference["CRPIX2"] = 32
+            shifted = WCS(reference)
+            shifted.wcs.crpix += [1.37, -2.13]
+            distorted = shifted.deepcopy()
+            distorted.wcs.ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"]
+            coeff = np.zeros((3, 3))
+            coeff[2, 0] = 1e-5
+            distorted.sip = Sip(coeff, -coeff.T, None, None, distorted.wcs.crpix)
+            for path, header in zip(paths, (reference, shifted.to_header(), distorted.to_header(relax=True))):
+                data = rng.uniform(-5, 5, (64, 64)).astype(np.float32)
+                data[20:23, 30:33] = np.nan
+                fits.writeto(path, data, header)
+            cpu_layers, cpu_header, cpu_units, cpu_reference = align_mosaics(paths, CHANNELS)
+            gpu_layers, gpu_header, gpu_units, gpu_reference = align_mosaics(
+                paths, CHANNELS, reprojector=reprojector
+            )
+            self.assertEqual((gpu_header, gpu_units, gpu_reference), (cpu_header, cpu_units, cpu_reference))
+            self.assertTrue(reprojector._reported_fallback)
+            for cpu, actual in zip(cpu_layers, gpu_layers):
+                np.testing.assert_array_equal(np.isnan(actual), np.isnan(cpu))
+                np.testing.assert_allclose(actual, cpu, rtol=1e-6, atol=1e-6, equal_nan=True)
+            cpu_rgb = compose_palette(cpu_layers, PRESETS["Équilibrée"])
+            gpu_rgb = compose_palette(gpu_layers, PRESETS["Équilibrée"], gpu=gpu)
+            np.testing.assert_allclose(gpu_rgb, cpu_rgb, rtol=1e-5, atol=2e-6, equal_nan=True)
+
+    def test_page_reports_unavailable_gpu_without_falling_back(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({
+                "data_directory": folder, "mosaic_compute_mode": "gpu",
+            }), encoding="utf-8")
+            source = root / "source_mosaic.fits"
+            fits.writeto(source, np.ones((5, 5), dtype=np.float32), make_object_header())
+            with patch("core.siril.CONFIG_PATH", config), patch(
+                "core.opencl_reproject.OpenCLReprojector", side_effect=RuntimeError("GPU indisponible")
+            ):
+                app = AppTest.from_file(str(page)).run()
+                for selectbox in app.selectbox:
+                    selectbox.select(source)
+                app.button[0].click().run()
+                self.assertFalse(app.exception)
+                self.assertTrue(any("GPU indisponible" in item.value for item in app.error))
+                self.assertFalse(app.slider)
+                self.assertFalse(any("Temps de préparation" in item.value for item in app.caption))
+
+    def test_gpu_page_preview_export_and_configuration_change(self):
+        self.gpu_helpers()
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({
+                "data_directory": folder, "mosaic_compute_mode": "gpu",
+            }), encoding="utf-8")
+            sources = [root / f"{index}_mosaic.fits" for index in range(3)]
+            for index, source in enumerate(sources):
+                fits.writeto(source, np.full((5, 5), index + 1, dtype=np.float32), make_object_header())
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+                for selectbox, source in zip(app.selectbox, sources):
+                    selectbox.select(source)
+                app.button[0].click().run()
+                self.assertFalse(app.exception)
+                self.assertFalse(app.error)
+                self.assertEqual(len(app.slider), 5)
+                self.assertTrue(any("GPU" in item.value for item in app.caption))
+                app.slider[0].set_value(0.5).run()
+                app.button[2].click().run()
+                self.assertFalse(app.error)
+                expected = compose_palette(
+                    [np.full((5, 5), index + 1, dtype=np.float32) for index in range(3)],
+                    (0.5, 0.3, 0.6, 0.4, 1.0),
+                )
+                for channel, values in zip("RVB", expected):
+                    with fits.open(root / f"HST_M16_{channel}.fit") as hdul:
+                        np.testing.assert_allclose(hdul[0].data, values, rtol=1e-6)
+                config.write_text(json.dumps({
+                    "data_directory": folder, "mosaic_compute_mode": "cpu",
+                }), encoding="utf-8")
+                app.run()
+                self.assertFalse(app.slider)
+                self.assertTrue(any("mode de calcul a changé" in item.value for item in app.info))
+                app.button[0].click().run()
+                self.assertFalse(app.error)
+                self.assertEqual(len(app.slider), 5)
+                self.assertTrue(any("CPU" in item.value for item in app.caption))
+
+    def test_page_times_initial_preview_and_keeps_time_when_adjusting_controls(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            source = root / "source_mosaic.fits"
+            fits.writeto(source, np.ones((5, 5), dtype=np.float32), make_object_header())
+
+            def slow_alignment(*args, **kwargs):
+                time.sleep(0.1)
+                return align_mosaics(*args, **kwargs)
+
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+                for selectbox in app.selectbox:
+                    selectbox.select(source)
+                with patch("core.lrvb.align_mosaics", side_effect=slow_alignment):
+                    app.button[0].click().run()
+                self.assertFalse(app.exception)
+                captions = [item.value for item in app.caption]
+                timer = next(value for value in captions if "Temps de préparation" in value)
+                self.assertGreaterEqual(
+                    float(re.search(r": ([\d.]+) s", timer).group(1)), 0.1
+                )
+                self.assertIn("hors affichage dans le navigateur", timer)
+                self.assertEqual(len(app.slider), 5)
+
+                app.slider[0].set_value(0.42).run()
+                self.assertIn(timer, [item.value for item in app.caption])
+
+                with patch("core.lrvb.align_mosaics", side_effect=ValueError("échec")):
+                    app.button[0].click().run()
+                self.assertTrue(any("échec" in item.value for item in app.error))
+                self.assertFalse(any("Temps de préparation" in item.value for item in app.caption))
+
     def test_page_lists_detected_filters_and_unreadable_headers(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):

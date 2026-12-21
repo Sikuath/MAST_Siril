@@ -99,7 +99,7 @@ sans pilote OpenCL peut ne pas apparaître.
 Le mode de calcul souhaité est enregistré dans `mosaic_compute_mode` : `cpu`
 par défaut ou `gpu` si au moins un GPU réussit le test OpenCL au moment de
 l'enregistrement. Le choix est partagé entre les sessions et s'applique aux
-mosaïques JWST, HST et Roman. Le mode GPU exige un GPU
+mosaïques JWST, HST et Roman ainsi qu'à la recomposition. Le mode GPU exige un GPU
 OpenCL prenant en charge la double précision ; si aucun n'est utilisable,
 le traitement échoue explicitement, sans basculer automatiquement sur CPU.
 
@@ -321,7 +321,14 @@ des mosaïques. Le bouton **Aligner les couches**
 conserve la couverture de la mosaïque la plus étendue, sur une grille à la
 résolution de pixel la plus faible des trois bandes. Les zones hors de cette grille
 ne sont pas incluses. Après alignement, choisissez une palette prédéfinie et
-ajustez ses cinq coefficients ; l'aperçu est actualisé.
+ajustez ses cinq coefficients ; l'aperçu est actualisé. Le temps de préparation
+initial, de l'alignement à l'envoi de l'aperçu, est affiché et conservé pendant
+les réglages ; il exclut l'affichage dans le navigateur.
+En mode GPU, l'interpolation des couches et le mélange des couleurs utilisent
+OpenCL, pour l'aperçu et l'export. Les coordonnées des WCS non compatibles TAN,
+la lecture et l'écriture FITS et l'étirement de l'aperçu restent sur CPU.
+Le gain dépend notamment de la taille des images et des transferts mémoire.
+Après un changement de mode, réalignez les couches.
 Ces mélanges sont inspirés des palettes SHO mais utilisent les bandes choisies,
 sans supposer qu'elles correspondent à SII, Hα ou OIII :
 

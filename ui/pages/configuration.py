@@ -61,7 +61,7 @@ def render():
             width=600,
             help="Créé si nécessaire ; prévoyez suffisamment d'espace sur disque.",
         )
-        st.subheader("Mode de calcul des mosaïques")
+        st.subheader("Mode de calcul des mosaïques et de la recomposition")
         compute_mode = st.radio(
             "Mode de calcul souhaité",
             ("cpu", "gpu"),
@@ -72,7 +72,7 @@ def render():
             key="settings_mosaic_compute_mode",
         )
         st.caption(
-            "Ce choix s'applique aux mosaïques JWST, HST et Roman. "
+            "Ce choix s'applique aux mosaïques JWST, HST et Roman et à la recomposition. "
             "Le mode GPU nécessite OpenCL en double précision."
         )
         save = st.form_submit_button("Enregistrer la configuration", type="primary")

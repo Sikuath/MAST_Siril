@@ -1,4 +1,5 @@
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,7 @@ from astropy.io import fits
 from core.filtres import filtres_en_tete
 from core.lrvb import align_mosaics, common_mask, preview_rgb, preview_white_level
 from core import siril
-from core.siril import get_data_directory
+from core.siril import get_data_directory, get_mosaic_compute_mode
 from core.palettes import (
     CHANNELS,
     COEFFICIENT_LABELS,
@@ -60,9 +61,11 @@ def render():
     )
     try:
         default_directory = get_data_directory()
+        compute_mode = get_mosaic_compute_mode()
     except RuntimeError as exc:
-        st.error(f"Configuration du dossier de données invalide : {exc}")
+        st.error(f"Configuration invalide : {exc}")
         return
+    st.caption(f"Mode de calcul configuré : {compute_mode.upper()}.")
     folder = Path(st.text_input(
         "Dossier des mosaïques",
         value=st.session_state.get(
@@ -154,23 +157,38 @@ def render():
             "Cibles indicatives, pas une preuve de composition chimique. "
             "Les filtres de pupille JWST peuvent manquer dans les en-têtes des mosaïques."
         )
+    started = None
     if st.button("Aligner les couches"):
         st.session_state.pop("palette_aligned", None)
         if any(path is None for path in selected):
             st.warning("Sélectionnez une mosaïque pour chaque bande.")
         else:
+            started = perf_counter()
             try:
                 with st.spinner("Lecture et alignement des mosaïques…"):
-                    layers, header, units, reference = align_mosaics(selected, CHANNELS)
+                    gpu = None
+                    if compute_mode == "gpu":
+                        from core.opencl_palette import OpenCLPalette
+                        from core.opencl_reproject import OpenCLReprojector
+
+                        reprojector = OpenCLReprojector()
+                        gpu = OpenCLPalette(reprojector)
+                        layers, header, units, reference = align_mosaics(
+                            selected, CHANNELS, reprojector=reprojector
+                        )
+                    else:
+                        layers, header, units, reference = align_mosaics(selected, CHANNELS)
                     step = max(1, (max(layers[0].shape) + 1023) // 1024)
                     valid = common_mask(layers)
                     row, col = divmod(int(np.argmax(valid)), valid.shape[1])
                     preview_layers = [layer[row % step::step, col % step::step] for layer in layers]
                     white_level = preview_white_level(
-                        compose_palette(preview_layers, PRESETS["Équilibrée"])
+                        compose_palette(preview_layers, PRESETS["Équilibrée"], gpu=gpu)
                     )
                 st.session_state["palette_aligned"] = {
                     "paths": tuple(selected),
+                    "compute_mode": compute_mode,
+                    "gpu": gpu,
                     "layers": layers,
                     "header": header,
                     "units": units,
@@ -178,13 +196,16 @@ def render():
                     "preview_layers": preview_layers,
                     "white_level": white_level,
                 }
-            except (OSError, ValueError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Impossible d'aligner les couches : {exc}")
 
     aligned = st.session_state.get("palette_aligned")
     if not aligned or tuple(selected) != aligned["paths"]:
         if aligned:
             st.info("La sélection a changé : alignez à nouveau les couches.")
+        return
+    if aligned.get("compute_mode") != compute_mode:
+        st.info("Le mode de calcul a changé : alignez à nouveau les couches.")
         return
     st.caption(
         f"Grille de référence : bande {aligned['reference'].lower()} — "
@@ -233,12 +254,20 @@ def render():
         coefficients = tuple(values)
     try:
         preview = preview_rgb(
-            compose_palette(aligned["preview_layers"], coefficients), aligned["white_level"]
+            compose_palette(aligned["preview_layers"], coefficients, gpu=aligned["gpu"]),
+            aligned["white_level"],
         )
-    except ValueError as exc:
+    except (RuntimeError, ValueError) as exc:
         st.error(f"Impossible de créer l'aperçu : {exc}")
         return
     preview_column.image(preview, caption="Aperçu étiré pour l'affichage uniquement")
+    if started is not None:
+        aligned["preparation_seconds"] = perf_counter() - started
+    if "preparation_seconds" in aligned:
+        st.caption(
+            f"⏱️ Temps de préparation de l'aperçu : {aligned['preparation_seconds']:.2f} s "
+            "(hors affichage dans le navigateur)."
+        )
 
     with st.expander("Enregistrer une palette personnelle"):
         with st.form("save_personal_palette"):
@@ -271,7 +300,7 @@ def render():
         else:
             try:
                 with st.spinner("Création des couches FITS…"):
-                    rgb = compose_palette(aligned["layers"], coefficients)
+                    rgb = compose_palette(aligned["layers"], coefficients, gpu=aligned["gpu"])
                     label = choice if coefficients == palettes[choice] else "Personnalisee"
                     luminance = None
                     if luminance_choice is not None:
@@ -284,7 +313,7 @@ def render():
                         output_folder, rgb, aligned["header"], selected, coefficients, label,
                         luminance=luminance,
                     )
-            except (OSError, ValueError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Impossible d'enregistrer les couches FITS : {exc}")
             else:
                 st.success(
