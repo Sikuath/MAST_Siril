@@ -2,12 +2,15 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 from shapely.errors import GEOSException
+from shapely.geometry import Point, box
+from shapely.strtree import STRtree
 
 from core.coverage import (
     calculate_coverage,
     coverage_group,
     matching_candidate_ids,
     parse_region,
+    project_observations,
     projection_center,
     suggest_mosaic_observations,
 )
@@ -73,7 +76,53 @@ def cached_dss_background(center, bounds):
     return project_dss_background(fetch_dss_fits(parameters), wcs)
 
 
-def coverage_chart(reference, filters, common, background=None, background_opaque=False):
+def coverage_cells(bounds):
+    xmin, ymin, xmax, ymax = bounds
+    step = (xmax - xmin) / 10
+    return [
+        {
+            "cell": row * 10 + col,
+            "x": xmin + col * step, "x2": xmin + (col + 1) * step,
+            "y": ymin + row * step, "y2": ymin + (row + 1) * step,
+        }
+        for row in range(10) for col in range(10)
+    ]
+
+
+def nearest_candidate_group(observations, suggestions, reference_id, cell):
+    proposed = {str(get_obsid(item["observation"])): item["observation"] for item in suggestions}
+    if not proposed:
+        return set()
+    pool = {str(get_obsid(item)): item for item in [*observations, *proposed.values()]}
+    _, projected, _ = project_observations(list(pool.values()), reference_id)
+    area = box(cell["x"], cell["y"], cell["x2"], cell["y2"])
+    ids = [
+        obsid for obsid in proposed if obsid in projected
+        and projected[obsid].intersection(area).area > 0
+    ]
+    if not ids:
+        return set()
+    center = Point((cell["x"] + cell["x2"]) / 2, (cell["y"] + cell["y2"]) / 2)
+    proximity = {obsid: projected[obsid].centroid.distance(center) for obsid in ids}
+    tree = STRtree([projected[obsid] for obsid in ids])
+    groups = []
+    for obsid in ids:
+        nearby = [proposed[ids[index]] for index in tree.query(projected[obsid])]
+        matches = matching_candidate_ids(
+            proposed[obsid], nearby, reference_id, observations,
+            projected=projected, proximity=proximity,
+        )
+        if len(matches) == 3:
+            groups.append(matches)
+    return min(
+        groups, key=lambda group: (sum(proximity[obsid] for obsid in group), tuple(sorted(group))),
+        default=set(),
+    )
+
+
+def coverage_chart(
+    reference, filters, common, background=None, background_opaque=False, selected_point=None
+):
     xmin, ymin, xmax, ymax = coverage_bounds(reference, filters)
     extent = xmax - xmin
     tolerance = extent / 3000
@@ -84,11 +133,13 @@ def coverage_chart(reference, filters, common, background=None, background_opaqu
     ]
     x = alt.X(
         "x:Q", title="Est / ouest (minutes d'arc)",
-        scale=alt.Scale(domain=[xmax, xmin], zero=False),
+        scale=alt.Scale(domain=[xmax, xmin], zero=False, nice=False),
+        axis=alt.Axis(grid=False),
     )
     y = alt.Y(
         "y:Q", title="Nord / sud (minutes d'arc)",
-        scale=alt.Scale(domain=[ymin, ymax], zero=False),
+        scale=alt.Scale(domain=[ymin, ymax], zero=False, nice=False),
+        axis=alt.Axis(grid=False),
     )
     base = alt.Chart(alt.InlineData(values=records)).mark_line(strokeWidth=4).encode(
         x=x, y=y, color=alt.Color(
@@ -114,8 +165,22 @@ def coverage_chart(reference, filters, common, background=None, background_opaqu
             align="left", baseline="top", aspect=False
         ).encode(x=x, x2="x2:Q", y=y, y2="y2:Q", url="url:N")
         layers.append(image)
-    layers.extend((base, outline(reference, "#ffffff", [6, 4]),
+    grid = [{"x": xmin + extent * index / 10, "y": ymin + extent * index / 10}
+            for index in range(11)]
+    layers.extend((
+        alt.Chart(alt.InlineData(values=grid)).mark_rule(color="#aab8ca", opacity=0.4).encode(x=x),
+        alt.Chart(alt.InlineData(values=grid)).mark_rule(color="#aab8ca", opacity=0.4).encode(y=y),
+        base, outline(reference, "#ffffff", [6, 4]),
                    outline(common, "#ffe066", [2, 3])))
+    if selected_point:
+        layers.append(alt.Chart(alt.InlineData(values=[selected_point])).mark_text(
+            text="✓", color="white", stroke="black", strokeWidth=1, fontSize=20, clip=True,
+        ).encode(x=x, y=y))
+    click = alt.selection_point(name="cell_click", fields=["cell"], toggle=False, clear=False)
+    cells = alt.Chart(alt.InlineData(values=coverage_cells((xmin, ymin, xmax, ymax)))).mark_rect(
+        fill="white", fillOpacity=0, clip=True,
+    ).encode(x=x, x2="x2:Q", y=y, y2="y2:Q").add_params(click)
+    layers.append(cells)
     return alt.layer(*layers).properties(width=550, height=550).configure(
         background="#0a1121"
     ).configure_view(
@@ -206,6 +271,15 @@ def render_observation_coverage(observations, candidates=()):
         "Contours colorés : couverture regroupée ; blanc pointillé : "
         "référence ; jaune : zone commune connue dans la référence."
     )
+    suggestion_error = None
+    try:
+        suggestions, candidate_errors = suggest_mosaic_observations(
+            observations, candidates, reference_id
+        )
+    except (ValueError, GEOSException) as exc:
+        suggestion_error = exc
+        suggestions, candidate_errors = [], {}
+        st.warning(f"Recherche des candidates impossible : {exc}")
     chart_column, suggestions_column = st.columns([3, 2], gap="large")
     with chart_column:
         show_background = st.checkbox(
@@ -236,12 +310,94 @@ def render_observation_coverage(observations, candidates=()):
                     st.warning(f"Le fond DSS ({survey}) ne couvre qu'une partie de la grille.")
             except (OSError, RuntimeError, ValueError) as exc:
                 st.warning(f"Fond de ciel DSS indisponible : {exc}")
-        st.altair_chart(
-            coverage_chart(reference, filters, common, background, background_opaque),
+        st.caption(
+            "Cliquez sur une case de la grille pour sélectionner les trois "
+            "candidates compatibles les plus proches. La coche indique la dernière "
+            "position sélectionnée."
+        )
+        revision = st.session_state.get("coverage_click_revision", 0)
+        previous_point = st.session_state.get("coverage_clicked_point")
+        selected_point = (
+            previous_point["point"]
+            if previous_point
+            and previous_point["reference_id"] == reference_id
+            and set(previous_point["ids"]) <= set(by_id) else None
+        )
+        bounds = coverage_bounds(reference, filters)
+        chart = st.altair_chart(
+            coverage_chart(reference, filters, common, background, background_opaque, selected_point),
             width="content",
             height=min(1200, 590 + 15 * len(filters)),
             theme=None,
+            key=f"coverage_click_{revision}",
+            on_select="rerun",
         )
+        clicked = chart.selection.get("cell_click", [])
+        if clicked:
+            cell_id = clicked[0].get("cell")
+            st.session_state["coverage_click_revision"] = revision + 1
+            if not isinstance(cell_id, int) or not 0 <= cell_id < 100:
+                st.session_state["coverage_click_error"] = "La case sélectionnée est invalide."
+            elif suggestion_error is not None:
+                st.session_state["coverage_click_error"] = (
+                    f"Sélection sur la grille impossible : {suggestion_error}"
+                )
+            else:
+                cell = coverage_cells(bounds)[cell_id]
+                selected_ids = {str(get_obsid(item)) for item in observations}
+                history = st.session_state.get("mosaic_proposal_history", {})
+                proposals = {
+                    **{obsid: history[obsid] for obsid in selected_ids & history.keys()},
+                    **{str(get_obsid(item["observation"])): item for item in suggestions},
+                }
+                try:
+                    matches = nearest_candidate_group(
+                        observations, list(proposals.values()), reference_id, cell
+                    )
+                except (ValueError, GEOSException) as exc:
+                    matches = set()
+                    st.session_state["coverage_click_error"] = (
+                        f"Sélection sur la grille impossible : {exc}"
+                    )
+                if not matches and "coverage_click_error" not in st.session_state:
+                    st.session_state["coverage_click_error"] = (
+                        "Aucun groupe de trois filtres compatibles ne couvre cette case "
+                        "avec un recouvrement d'au moins 90 %."
+                    )
+                elif matches:
+                    newly_selected = matches - selected_ids
+                    st.session_state["selected_observation_ids"] = list(dict.fromkeys(
+                        str(get_obsid(item)) for item in [*candidates, *observations]
+                        if str(get_obsid(item)) in selected_ids | matches
+                    ))
+                    if newly_selected:
+                        linked = st.session_state.setdefault("mosaic_linked_candidate_groups", [])
+                        linked.append(sorted(newly_selected))
+                    st.session_state["mosaic_last_selected_candidate_ids"] = sorted(matches)
+                    st.session_state["mosaic_rejected_candidate_ids"] = sorted(
+                        set(st.session_state.get("mosaic_rejected_candidate_ids", [])) - matches
+                    )
+                    st.session_state["mosaic_extension_ids"] = sorted(
+                        set(st.session_state.get("mosaic_extension_ids", []))
+                        | {str(get_obsid(item["observation"])) for item in proposals.values()
+                           if str(get_obsid(item["observation"])) in matches
+                           and item["extension_percent"] > 0}
+                    )
+                    st.session_state.setdefault("mosaic_proposal_history", {}).update({
+                        str(get_obsid(item["observation"])): item for item in suggestions
+                    })
+                    st.session_state["coverage_clicked_point"] = {
+                        "reference_id": reference_id,
+                        "ids": sorted(matches),
+                        "point": {"x": (cell["x"] + cell["x2"]) / 2,
+                                  "y": (cell["y"] + cell["y2"]) / 2},
+                    }
+                    st.session_state["mosaic_candidates"] = True
+                    st.session_state.pop("coverage_click_error", None)
+            st.rerun()
+        click_error = st.session_state.pop("coverage_click_error", None)
+        if click_error:
+            st.warning(click_error)
     with suggestions_column:
         panel = st.expander(
             "🔎 Observations candidates", key="mosaic_candidates", on_change="rerun"
@@ -262,12 +418,8 @@ def render_observation_coverage(observations, candidates=()):
                     "efface leurs marques. La sélection globale coche toutes les "
                     "candidates du tableau, même sans groupe de trois filtres."
                 )
-                try:
-                    suggestions, candidate_errors = suggest_mosaic_observations(
-                        observations, candidates, reference_id
-                    )
-                except (ValueError, GEOSException) as exc:
-                    st.error(f"Recherche des candidats impossible : {exc}")
+                if suggestion_error is not None:
+                    st.error(f"Recherche des candidats impossible : {suggestion_error}")
                 else:
                     selected_ids = {
                         str(get_obsid(observation))

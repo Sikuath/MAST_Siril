@@ -144,9 +144,14 @@ Dans **Recherche MAST** :
    partielle ou indisponibilité est signalée sans masquer la grille. Les
    résultats sont conservés en cache pendant 24 heures.
    Les observations sont regroupées par combinaison de filtres, mission,
-   instrument et cible ;
-   les empreintes absentes ou non interprétables sont signalées. À droite de la
-   carte, ouvrez **Observations candidates** pour voir les observations non
+   instrument et cible. Les empreintes absentes ou non interprétables sont
+   signalées.
+   Cliquez sur une case de la grille pour ajouter les trois candidates
+   compatibles les plus proches de son centre. Leurs empreintes doivent toucher
+   la case et se recouvrir d'au moins 90 % dans les deux sens. Si aucun groupe
+   complet ne convient, aucune observation n'est ajoutée. Le clic sélectionne
+   les observations : il faut ensuite charger leurs produits.
+   À droite de la carte, ouvrez **Observations candidates** pour voir les observations non
    cochées du même groupe susceptibles de combler la référence ou d'étendre la
    mosaïque avec recouvrement. Cocher une candidate coche aussi deux candidates
    de filtres différents déjà sélectionnés, choisies selon le meilleur

@@ -175,7 +175,9 @@ def candidate_filter_tokens(observation):
     )
 
 
-def matching_candidate_ids(observation, candidates, reference_id, observations):
+def matching_candidate_ids(
+    observation, candidates, reference_id, observations, projected=None, proximity=None
+):
     """Trouve deux candidates de filtres distincts pour la même zone du ciel."""
     obsid = str(get_obsid(observation))
     selected_filters = candidate_filter_tokens(observation)
@@ -191,12 +193,19 @@ def matching_candidate_ids(observation, candidates, reference_id, observations):
         and candidate_filter_tokens(candidate)
         and candidate_filter_tokens(candidate).isdisjoint(selected_filters)
     ]
-    _, projected, _ = project_observations([*observations, observation, *matching], reference_id)
+    if projected is None:
+        _, projected, _ = project_observations([*observations, observation, *matching], reference_id)
     if obsid not in projected:
         return {obsid}
     geometry = projected[obsid]
     selected_ids = {str(get_obsid(item)) for item in observations}
     eligible = {}
+
+    def candidate_rank(item):
+        if proximity is not None:
+            return (proximity[item[0]], -item[2], item[0])
+        return (-(item[0] in selected_ids), -item[2], item[0])
+
     for candidate in matching:
         candidate_id = str(get_obsid(candidate))
         other = projected.get(candidate_id)
@@ -209,25 +218,28 @@ def matching_candidate_ids(observation, candidates, reference_id, observations):
                 candidate_id, tokens, min(overlap / geometry.area, overlap / other.area)
             )
             previous = eligible.get(tokens)
-            if previous is None or (
-                -(candidate_id in selected_ids), -choice[2], candidate_id
-            ) < (-(previous[0] in selected_ids), -previous[2], previous[0]):
+            if previous is None or candidate_rank(choice) < candidate_rank(previous):
                 eligible[tokens] = choice
     pairs = (
         (first, second)
         for first, second in combinations(eligible.values(), 2)
         if first[1].isdisjoint(second[1])
     )
-    best = min(
-        pairs,
-        key=lambda pair: (
+    def pair_rank(pair):
+        if proximity is not None:
+            return (
+                sum(proximity[item[0]] for item in pair),
+                -min(item[2] for item in pair),
+                tuple(sorted(item[0] for item in pair)),
+            )
+        return (
             -sum(item[0] in selected_ids for item in pair),
             -min(item[2] for item in pair),
             -sum(item[2] for item in pair),
             tuple(sorted(item[0] for item in pair)),
-        ),
-        default=None,
-    )
+        )
+
+    best = min(pairs, key=pair_rank, default=None)
     if best is None:
         return {obsid}
     first, second = best

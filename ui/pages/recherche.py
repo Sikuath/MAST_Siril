@@ -363,6 +363,7 @@ def render():
         st.session_state["observations"] = []
         st.session_state["products"] = []
         st.session_state["mosaic_proposal_history"] = {}
+        st.session_state.pop("coverage_clicked_point", None)
         st.session_state.pop("mosaic_linked_candidate_groups", None)
         st.session_state.pop("mosaic_last_selected_candidate_ids", None)
         st.session_state.pop("mosaic_rejected_candidate_ids", None)

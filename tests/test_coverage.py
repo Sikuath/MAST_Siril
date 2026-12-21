@@ -2,6 +2,7 @@ import json
 import unittest
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pyarrow as pa
@@ -748,6 +749,139 @@ class CoverageTests(unittest.TestCase):
         self.assertTrue(
             any("Zone commune connue" in caption.value for caption in app.caption)
         )
+
+    def test_clicking_candidate_adds_three_filters_and_invalidates_products(self):
+        import streamlit as st
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        extension = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
+        filters = ("F090W", "F200W", "F444W")
+        app.session_state["observations"] = [
+            observation(str(i + 1), filters[i % 3], reference if i < 3 else extension)
+            for i in range(6)
+        ]
+        app.session_state["selected_observation_ids"] = ["1", "2", "3"]
+        app.session_state["products_selection_context"] = (("1", "2", "3"), "1")
+        app.session_state["products"] = [{"productFilename": "old.fits"}]
+        original_chart = st.altair_chart
+        clicks = []
+
+        def chart_with_click(*args, **kwargs):
+            chart = original_chart(*args, **kwargs)
+            if kwargs.get("on_select") == "rerun" and not clicks:
+                clicks.append(True)
+                return SimpleNamespace(selection={"cell_click": [{"cell": 47}]})
+            return chart
+
+        with patch("ui.coverage.st.altair_chart", side_effect=chart_with_click):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.session_state["mosaic_candidates"])
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(app.session_state["mosaic_linked_candidate_groups"], [["4", "5", "6"]])
+        self.assertEqual(app.session_state["products"], [])
+        self.assertTrue(any("Rechargez" in item.value for item in app.warning))
+        app.session_state["mosaic_candidates"] = True
+        app.run()
+        proposals = next(item.value for item in app.dataframe if "Extension (%)" in item.value)
+        row = int(proposals.index[proposals["Observation"] == "4"][0])
+        app.session_state["mosaic_suggestions_1_1_2_3_4_5_6"] = {
+            "edited_rows": {row: {"Télécharger": False}}, "added_rows": [], "deleted_rows": [],
+        }
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3"])
+
+    def test_clicking_incomplete_group_leaves_selection_unchanged(self):
+        import streamlit as st
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        app = AppTest.from_file(str(page))
+        reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        extension = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
+        filters = ("F090W", "F200W", "F444W")
+        app.session_state["observations"] = [
+            observation(str(i + 1), filters[i % 3], reference if i < 3 else extension)
+            for i in range(5)
+        ]
+        app.session_state["selected_observation_ids"] = ["1", "2", "3"]
+        original_chart = st.altair_chart
+        clicks = []
+
+        def chart_with_click(*args, **kwargs):
+            chart = original_chart(*args, **kwargs)
+            if kwargs.get("on_select") == "rerun" and not clicks:
+                clicks.append(True)
+                return SimpleNamespace(selection={"cell_click": [{"cell": 47}]})
+            return chart
+
+        with patch("ui.coverage.st.altair_chart", side_effect=chart_with_click):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3"])
+        self.assertTrue(any("Aucun groupe" in item.value for item in app.warning))
+
+    def test_cell_selects_closest_complete_group_intersecting_it(self):
+        from core.coverage import project_observations
+        from ui.coverage import nearest_candidate_group
+
+        reference_region = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        first = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
+        closest = "POLYGON 0.011 0 0.031 0 0.031 0.02 0.011 0.02"
+        filters = ("F090W", "F200W", "F444W")
+        selected = [observation(str(i + 1), filters[i], reference_region) for i in range(3)]
+        candidates = [
+            observation(str(i + 4), filters[i], first) for i in range(3)
+        ] + [observation(str(i + 7), filters[i], closest) for i in range(3)]
+        suggestions, _ = suggest_mosaic_observations(selected, candidates, "1")
+        _, projected, _ = project_observations([*selected, *candidates], "1")
+        center = projected["7"].centroid
+        cell = {"x": center.x - 0.01, "x2": center.x + 0.01,
+                "y": center.y - 0.01, "y2": center.y + 0.01}
+        self.assertEqual(nearest_candidate_group(selected, suggestions, "1", cell), {"7", "8", "9"})
+        outside = {"x": 100, "x2": 101, "y": 100, "y2": 101}
+        self.assertFalse(nearest_candidate_group(selected, suggestions, "1", outside))
+
+    def test_cell_requires_all_three_footprints_and_ninety_percent_overlap(self):
+        from ui.coverage import nearest_candidate_group
+
+        reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        regions = (
+            "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02",
+            "POLYGON 0.011 0 0.031 0 0.031 0.02 0.011 0.02",
+        )
+        filters = ("F090W", "F200W", "F444W")
+        selected = [observation(str(i + 1), filters[i], reference) for i in range(3)]
+        candidates = [
+            observation("4", filters[0], regions[0]),
+            observation("5", filters[1], regions[1]),
+            observation("6", filters[2], regions[1]),
+        ]
+        suggestions, _ = suggest_mosaic_observations(selected, candidates, "1")
+        edge = {"x": 0.01, "x2": 0.04, "y": -0.02, "y2": 0.02}
+        middle = {"x": 0.4, "x2": 0.5, "y": -0.02, "y2": 0.02}
+        self.assertFalse(nearest_candidate_group(selected, suggestions, "1", edge))
+        self.assertEqual(nearest_candidate_group(selected, suggestions, "1", middle), {"4", "5", "6"})
+        candidates[2]["s_region"] = "POLYGON 0.015 0 0.035 0 0.035 0.02 0.015 0.02"
+        suggestions, _ = suggest_mosaic_observations(selected, candidates, "1")
+        self.assertFalse(nearest_candidate_group(selected, suggestions, "1", middle))
+
+    def test_clickable_grid_keeps_background_and_lines_visible(self):
+        from shapely.geometry import box
+        from ui.coverage import coverage_chart
+
+        geometry = box(-1, -1, 1, 1)
+        spec = coverage_chart(
+            geometry, {"test": {"geometry": geometry}}, geometry, "data:image/png;base64,abc", True
+        ).to_dict()
+        self.assertEqual(spec["layer"][0]["mark"]["opacity"], 1)
+        self.assertEqual([layer["mark"]["type"] for layer in spec["layer"][1:3]], ["rule", "rule"])
+        cells = spec["layer"][-1]
+        self.assertEqual(cells["mark"]["type"], "rect")
+        self.assertEqual(cells["mark"]["fillOpacity"], 0)
+        self.assertEqual(len(spec["datasets"][cells["data"]["name"]]), 100)
 
 
 if __name__ == "__main__":
