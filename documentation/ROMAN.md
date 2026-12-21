@@ -68,31 +68,39 @@ python telescope/ROMAN/convert_ROMAN.py chemin/image_cal.asdf
   également indiquées dans le terminal lors du traitement.
 - L'application accepte récursivement les produits `_cal.fits` et
   `_coadd.fits` identifiés par `ROMCONV=True` et `TELESCOP=ROMAN`. Les images
-  sont regroupées par type de produit, cible, instrument, filtre et unité,
-  y compris entre détecteurs WFI.
+  sont regroupées par type de produit, cible, instrument et filtre : les
+  détecteurs WFI d'un même groupe sont assemblés dans une seule mosaïque.
 - Les sorties et leurs cartes d'empreinte sont enregistrées par défaut dans
   `MOSAICS_ROMAN`. Un dossier de sortie personnalisé reçoit directement les
-  résultats.
+  résultats. Utilisez un dossier de sortie vide pour ne pas confondre les
+  nouvelles mosaïques avec les anciennes sorties par détecteur, qui ne sont
+  pas supprimées automatiquement.
 - Les images et tableaux de travail utilisent des fichiers temporaires sur
   disque pour limiter la RAM ; configurez le dossier temporaire dans
   **Configuration** et prévoyez de l'espace libre. La RAM n'est pas strictement limitée.
 
-La grille de sortie est calculée directement à la résolution choisie, sans
-construire de mosaïque native intermédiaire. Les bordures exclusivement non
-finies sont exclues de la délimitation ; les zéros restent des données valides.
-Les produits d'une même cible et d'un même instrument partagent la même grille
-céleste, y compris entre filtres, types de produit et couvertures différentes.
-Les pixels sans couverture sont marqués NaN et les empreintes sont conservées.
-Des produits de cibles ou d'instruments différents doivent encore être alignés
-avant leur composition.
+La grille de chaque groupe est calculée à partir des dimensions complètes de
+ses images, puis adaptée à la résolution choisie, sans construire de mosaïque
+native intermédiaire. Les filtres ne partagent pas nécessairement la même
+grille : alignez les couches avant leur composition.
 
-La reprojection par recouvrement sphérique calcule une moyenne surfacique des
-pixels valides, sans convertir les données en entiers ; elle peut être plus
-lente que l'interpolation. La sortie reste en float32, en `MJy/sr`, avec le WCS,
-les métadonnées de groupe et l'historique de calibration. Elle ne remplace pas
-les ASDF scientifiques ni leurs cartes de qualité et d'incertitude. Les images
-sont rééchantillonnées même à résolution native : leurs valeurs ne sont donc pas
-identiques aux données d'origine.
+Comme pour HST, la reprojection utilise l'interpolation, et les pixels proches
+des bords des zones valides ont un poids progressivement réduit sur 5 % du
+plus petit côté de l'image, avec un maximum de 256 pixels. Les valeurs non
+finies sont exclues ; les zéros sont valides. La carte d'empreinte contient la
+somme des poids reprojetés et les pixels sans couverture valent zéro.
+Cette interpolation remplace l'ancienne moyenne par recouvrement sphérique :
+elle peut donner d'autres valeurs, notamment après réduction. La sortie reste
+en float32, en `MJy/sr`, avec le WCS, les métadonnées de groupe et l'historique
+de calibration. Elle ne remplace pas les ASDF scientifiques ni leurs cartes
+de qualité et d'incertitude.
+
+Le mode CPU ou GPU se choisit dans **Configuration**. En mode GPU OpenCL double
+précision, les poids de bord, l'interpolation et l'assemblage sont calculés sur
+GPU. Les transformations WCS ICRS TAN sans distorsion utilisent aussi le GPU ;
+pour les autres WCS, les coordonnées sont calculées sur CPU et l'interpolation
+reste sur GPU. La calibration photométrique et les entrées/sorties restent sur
+CPU. Si aucun GPU compatible n'est utilisable, le traitement échoue explicitement.
 
 La compression facultative **GZIP2** est sans quantification des flottants :
 elle produit un FITS compressé par tuiles dont l'image est dans une extension,
@@ -110,16 +118,15 @@ python telescope/ROMAN/ROMAN_Mosaic.py chemin/images --reduction 2 --gzip2
 ```
 
 Omettez `--gzip2` pour un FITS non compressé ; `--reduction` accepte `1`,
-`1.5`, `2` et `3`. Traitez les bandes ensemble dans le même lancement pour
-garantir leur grille commune. Des groupes de même cible, type, instrument et
-filtre mais d'unités différentes échouent explicitement pour éviter d'écraser
-une sortie du même nom.
+`1.5`, `2` et `3`. `--compute-mode cpu` ou `--compute-mode gpu` remplace
+ponctuellement le mode enregistré.
 
 Avant l'assemblage, chaque image en `DN/s` est convertie en `MJy/sr` avec son
 facteur photométrique Roman enregistré dans l'ASDF d'origine. Celui-ci doit
 rester à côté du FITS et correspondre à la conversion. Si la calibration ou
 l'ASDF manque ou est invalide, le groupe échoue explicitement. Les images déjà
-en `MJy/sr` ne sont pas recalibrées.
+en `MJy/sr` ne sont pas recalibrées et peuvent être assemblées avec celles
+converties depuis `DN/s`.
 
 Les produits `_coadd` sont déjà des mosaïques Roman. Ils peuvent être assemblés
 entre eux, mais restent séparés des expositions `_cal`. Les fichiers d'autres

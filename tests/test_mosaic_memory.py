@@ -180,7 +180,7 @@ class MosaicMemoryTests(unittest.TestCase):
             path = Path(folder)
             write_roman_fits(path / "image_cal.fits")
             with MosaicScratch(path) as scratch:
-                with patch.object(scratch, "copy", side_effect=MosaicScratchError("disk full")):
+                with patch.object(scratch, "array", side_effect=MosaicScratchError("disk full")):
                     with self.assertRaisesRegex(MosaicScratchError, "disk full"):
                         discover_roman(path, scratch)
 

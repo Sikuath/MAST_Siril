@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -8,12 +9,15 @@ from unittest.mock import patch
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
+from reproject.mosaicking import find_optimal_celestial_wcs
 
 from core.lrvb import load_mosaic
-from core.mosaic_memory import MosaicScratch
+from core.opencl_reproject import OpenCLReprojector
+from telescope.HST.HST_Mosaic import create_mosaic as create_hst_mosaic
+from telescope.HST.opencl_weights import OpenCLEdgeWeights
 from telescope.ROMAN import ROMAN_Mosaic
 from telescope.ROMAN.ROMAN_Mosaic import (
-    create_mosaic, discover_images, load_roman_image, output_grid, reproject_valid_mean,
+    create_mosaic, discover_images, load_roman_image, output_grid,
 )
 
 
@@ -56,6 +60,9 @@ class RomanMosaicTests(unittest.TestCase):
         data[10:110, 10:130] = 4
         image = {"data": data, "wcs": wcs, "filename": Path("test.fits")}
         native_wcs, native = output_grid([image], 1)
+        expected_wcs, expected_shape = find_optimal_celestial_wcs([(data, wcs)], auto_rotate=True)
+        self.assertEqual(native, expected_shape)
+        np.testing.assert_allclose(native_wcs.wcs.crpix, expected_wcs.wcs.crpix)
         for reduction in (1.5, 2, 3):
             with self.subTest(reduction=reduction):
                 reduced_wcs, shape = output_grid([image], reduction)
@@ -71,27 +78,7 @@ class RomanMosaicTests(unittest.TestCase):
                 ))
                 self.assertTrue(np.all((x >= -0.51) & (x <= shape[1] - 0.49)))
                 self.assertTrue(np.all((y >= -0.51) & (y <= shape[0] - 0.49)))
-        self.assertLess(native[0], data.shape[0])
-        self.assertLess(native[1], data.shape[1])
-
-    def test_surface_average_ignores_invalid_pixels(self):
-        wcs = WCS(naxis=2)
-        wcs.wcs.crpix = [1, 1]
-        wcs.wcs.crval = [10, 20]
-        wcs.wcs.cdelt = [-0.001, 0.001]
-        wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
-        target = wcs.deepcopy()
-        target.wcs.crpix = [0.75, 0.75]
-        target.wcs.cdelt *= 2
-        data = np.array([[1, 2], [3, np.nan]], dtype=np.float32)
-        with tempfile.TemporaryDirectory() as folder, MosaicScratch(folder) as scratch:
-            array, footprint = reproject_valid_mean(scratch)(
-                (data, wcs), target, shape_out=(1, 1),
-            )
-            self.assertAlmostEqual(array[0, 0], 2, places=4)
-            self.assertAlmostEqual(footprint[0, 0], 0.75, places=4)
-
-    def test_common_grid_and_lossless_compression(self):
+    def test_per_group_grid_and_lossless_compression(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)
             for index, name in enumerate(("F062", "F158", "F184")):
@@ -105,17 +92,17 @@ class RomanMosaicTests(unittest.TestCase):
             originals = {path: path.read_bytes() for path in source.glob("*.fits")}
             output = source / "output"
             args = ["mosaic", str(source), "--output", str(output),
-                    "--temp-dir", str(source), "--reduction", "1.5", "--gzip2"]
+                    "--temp-dir", str(source), "--reduction", "1.5", "--gzip2", "--compute-mode", "cpu"]
             with patch("sys.argv", args), redirect_stdout(StringIO()):
                 ROMAN_Mosaic.main()
             plain_output = source / "plain"
             args = ["mosaic", str(source), "--output", str(plain_output),
-                    "--temp-dir", str(source), "--reduction", "1.5"]
+                    "--temp-dir", str(source), "--reduction", "1.5", "--compute-mode", "cpu"]
             with patch("sys.argv", args), redirect_stdout(StringIO()):
                 ROMAN_Mosaic.main()
             mosaics = sorted(output.glob("*_mosaic.fits"))
             self.assertEqual(len(mosaics), 3)
-            headers, shapes = [], []
+            headers = []
             for path in mosaics:
                 with fits.open(path) as hdul:
                     self.assertIsInstance(hdul[1], fits.CompImageHDU)
@@ -124,32 +111,146 @@ class RomanMosaicTests(unittest.TestCase):
                     self.assertEqual(hdul[1].data.dtype.itemsize, 4)
                     data = hdul[1].data.copy()
                     headers.append(WCS(hdul[1].header))
-                    shapes.append(data.shape)
                 loaded, _, header = load_mosaic(path)
                 np.testing.assert_array_equal(loaded, data)
                 np.testing.assert_array_equal(loaded, fits.getdata(plain_output / path.name))
-                self.assertTrue(np.isnan(loaded).any())
                 self.assertEqual(header["BUNIT"], "MJy/sr")
-            self.assertTrue(all(shape == shapes[0] for shape in shapes))
-            for wcs in headers[1:]:
-                np.testing.assert_allclose(wcs.wcs.crpix, headers[0].wcs.crpix)
-                np.testing.assert_allclose(wcs.wcs.crval, headers[0].wcs.crval)
-                np.testing.assert_allclose(wcs.pixel_scale_matrix, headers[0].pixel_scale_matrix)
+                self.assertIn("Roman interpolation: CPU.", header["HISTORY"])
+            self.assertFalse(all(np.allclose(wcs.wcs.crpix, headers[0].wcs.crpix, rtol=0, atol=1e-8)
+                                 for wcs in headers[1:]))
             for path, contents in originals.items():
                 self.assertEqual(path.read_bytes(), contents)
 
-    def test_conflicting_output_units_fail_without_overwrite(self):
+    def test_native_cpu_mosaic_matches_hst_pipeline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for index in range(2):
+                path = root / f"{index}_cal.fits"
+                write_roman_fits(path, x_offset=index * 20)
+                with fits.open(path, mode="update") as hdul:
+                    data = np.full((64, 64), 10 + index * 10, dtype=np.float32)
+                    data[:10, :] = np.nan
+                    data[20:26, 30:36] = np.nan
+                    data[40:42, 40:42] = 0
+                    hdul[0].data = data
+            with redirect_stdout(StringIO()):
+                groups, ignored = discover_images(root)
+                self.assertEqual(ignored, [])
+                metadata, images = next(iter(groups.items()))
+                hst_metadata = (
+                    metadata[0], metadata[1], metadata[2],
+                    images[0]["metadata"]["detector"], metadata[3], images[0]["metadata"]["unit"],
+                )
+                hst, roman = root / "hst", root / "roman"
+                hst.mkdir()
+                roman.mkdir()
+                self.assertTrue(create_hst_mosaic(images, hst_metadata, hst))
+                self.assertTrue(create_mosaic(images, metadata, roman, reduction=1))
+            for suffix in ("_mosaic.fits", "_mosaic_footprint.fits"):
+                hst_data = fits.getdata(next(hst.glob(f"*{suffix}")))
+                roman_data = fits.getdata(next(roman.glob(f"*{suffix}")))
+                np.testing.assert_array_equal(roman_data, hst_data)
+            footprint = fits.getdata(next(roman.glob("*_mosaic_footprint.fits")))
+            mosaic = fits.getdata(next(roman.glob("*_mosaic.fits")))
+            self.assertTrue((footprint == 0).any())
+            self.assertTrue(np.all(mosaic[footprint == 0] == 0))
+
+    def test_configured_gpu_matches_cpu_at_reduced_resolution(self):
+        try:
+            OpenCLEdgeWeights(OpenCLReprojector())
+        except RuntimeError as exc:
+            self.skipTest(f"GPU OpenCL double précision indisponible : {exc}")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "images"
+            source.mkdir()
+            for index in range(2):
+                path = source / f"{index}_cal.fits"
+                write_roman_fits(path, x_offset=index * 8, detector=f"WFI{index + 1:02}")
+                with fits.open(path, mode="update") as hdul:
+                    hdul[0].data = np.full((32, 32), 10 + index * 10, dtype=np.float32)
+                    hdul[0].data[10:12, 12:14] = np.nan
+            config = root / "config.json"
+            config.write_text(json.dumps({"mosaic_compute_mode": "gpu"}))
+            for mode in ("cpu", "gpu"):
+                args = ["mosaic", str(source), "--output", str(root / mode),
+                        "--temp-dir", str(root), "--reduction", "1.5"]
+                if mode == "cpu":
+                    args += ["--compute-mode", "cpu"]
+                with patch("core.siril.CONFIG_PATH", config), patch("sys.argv", args), \
+                     redirect_stdout(StringIO()) as log:
+                    ROMAN_Mosaic.main()
+                self.assertIn(f"MOSAIC_GPU_DEVICE:{'CPU' if mode == 'cpu' else 'GPU:'}", log.getvalue())
+            names = [path.name for path in (root / "cpu").glob("*.fits")]
+            self.assertEqual(len(names), 2)
+            for name in names:
+                with fits.open(root / "cpu" / name) as cpu, fits.open(root / "gpu" / name) as gpu:
+                    np.testing.assert_allclose(gpu[0].data, cpu[0].data, rtol=1e-6, atol=1e-6)
+                    self.assertIn("Roman interpolation: GPU OpenCL.", gpu[0].header["HISTORY"])
+                    self.assertEqual(gpu[0].header["DETECTOR"], "MULTIPLE")
+                    self.assertEqual(gpu[0].header["NCOMBINE"], 2)
+
+    def test_requested_gpu_failure_does_not_fall_back_to_cpu(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = ["mosaic", folder, "--compute-mode", "gpu"]
+            with patch("sys.argv", args), \
+                 patch("core.opencl_reproject.OpenCLReprojector", side_effect=RuntimeError("GPU indisponible")), \
+                 redirect_stdout(StringIO()) as log, self.assertRaises(SystemExit) as exc:
+                ROMAN_Mosaic.main()
+            self.assertEqual(exc.exception.code, 1)
+            self.assertIn("GPU indisponible", log.getvalue())
+
+    def test_missing_calibration_fails_without_writing_a_mosaic(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)
             write_roman_fits(source / "one_cal.fits", unit="DN/s")
             write_roman_fits(source / "two_cal.fits", unit="MJy/sr")
             log = StringIO()
-            with patch("sys.argv", ["mosaic", str(source), "--temp-dir", str(source)]):
+            with patch("sys.argv", ["mosaic", str(source), "--temp-dir", str(source), "--compute-mode", "cpu"]):
                 with redirect_stdout(log), self.assertRaises(SystemExit) as exit_code:
                     ROMAN_Mosaic.main()
             self.assertEqual(exit_code.exception.code, 1)
-            self.assertIn("unités multiples", log.getvalue())
+            self.assertIn("ASDF d'origine ou empreinte manquante", log.getvalue())
             self.assertFalse(list((source / "MOSAICS_ROMAN").glob("*_mosaic.fits")))
+
+    def test_calibrated_different_units_and_detectors_form_one_mosaic(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            write_roman_fits(source / "one_cal.fits", detector="WFI01", unit="DN/s")
+            write_roman_fits(source / "two_cal.fits", x_offset=4, detector="WFI02", unit="MJy/sr")
+            args = ["mosaic", str(source), "--temp-dir", str(source), "--compute-mode", "cpu",
+                    "--reduction", "1"]
+            with patch("sys.argv", args), patch.object(ROMAN_Mosaic, "photometric_factor", return_value=2) as factor, \
+                 redirect_stdout(StringIO()):
+                ROMAN_Mosaic.main()
+            mosaics = list((source / "MOSAICS_ROMAN").glob("*_mosaic.fits"))
+            self.assertEqual(len(mosaics), 1)
+            factor.assert_called_once()
+            with fits.open(mosaics[0]) as hdul:
+                self.assertEqual(hdul[0].header["DETECTOR"], "MULTIPLE")
+                self.assertEqual(hdul[0].header["NCOMBINE"], 2)
+                self.assertEqual(hdul[0].header["BUNIT"], "MJy/sr")
+                self.assertTrue(np.isclose(hdul[0].data, 20, atol=0.01).any())
+                self.assertTrue(np.isclose(hdul[0].data, 14, atol=0.01).any())
+                history = hdul[0].header["HISTORY"]
+                self.assertTrue(any("PHOTMJSR one_cal.fits" in entry for entry in history))
+                self.assertFalse(any("PHOTMJSR two_cal.fits" in entry for entry in history))
+
+    def test_warns_about_previous_per_detector_outputs_without_deleting_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_roman_fits(root / "image_cal.fits")
+            output = root / "output"
+            output.mkdir()
+            old = output / "NGC_1234_WFI_WFI01_F062_MJy_sr_cal_mosaic.fits"
+            old.write_bytes(b"previous output")
+            with redirect_stdout(StringIO()) as log:
+                groups, _ = discover_images(root)
+                metadata, images = next(iter(groups.items()))
+                self.assertTrue(create_mosaic(images, metadata, output))
+            self.assertIn("anciennes mosaïques par détecteur", log.getvalue())
+            self.assertEqual(old.read_bytes(), b"previous output")
+            self.assertTrue((output / "NGC_1234_WFI_F062_MJy_sr_cal_mosaic.fits").is_file())
 
     def test_only_converted_roman_fits_are_accepted(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -164,6 +265,19 @@ class RomanMosaicTests(unittest.TestCase):
             image, error = load_roman_image(path)
             self.assertIsNone(image)
             self.assertIn("non identifié", error)
+
+    def test_nonfinite_roman_pixels_are_normalized_like_hst(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "image_cal.fits"
+            write_roman_fits(path)
+            with fits.open(path, mode="update") as hdul:
+                hdul[0].data[0, 0] = np.inf
+                hdul[0].data[0, 1] = -np.inf
+                hdul[0].data[1, 0] = 0
+            image, error = load_roman_image(path)
+            self.assertIsNone(error)
+            self.assertTrue(np.isnan(image["data"][0, :2]).all())
+            self.assertEqual(image["data"][1, 0], 0)
 
     def test_cal_and_coadd_products_are_grouped_separately(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -238,11 +352,10 @@ class RomanMosaicTests(unittest.TestCase):
                     self.assertIn(header["FILTER"], {"F062", "F158", "F184"})
                     self.assertEqual(header["DETECTOR"], "MULTIPLE")
                     self.assertEqual(header["NCOMBINE"], 4)
-                    self.assertGreater(data.shape[1], 10)
                     for value in (10, 13, 16, 19):
                         self.assertTrue(np.isclose(data, value, atol=0.01).any())
 
-    def test_targets_and_units_remain_separate(self):
+    def test_targets_remain_separate_when_units_differ(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)
             for target, unit in (("NGC_300", "DN/s"), ("NGC_300", "MJy/sr"), ("M_31", "DN/s")):
@@ -252,7 +365,8 @@ class RomanMosaicTests(unittest.TestCase):
             with redirect_stdout(StringIO()):
                 groups, ignored = discover_images(source)
             self.assertEqual(ignored, [])
-            self.assertEqual(len(groups), 3)
+            self.assertEqual(len(groups), 2)
+            self.assertEqual(sorted(len(images) for images in groups.values()), [1, 2])
 
 
 if __name__ == "__main__":

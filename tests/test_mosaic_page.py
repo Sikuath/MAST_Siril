@@ -149,12 +149,16 @@ class MosaicPageTests(unittest.TestCase):
             app.text_input[1].set_value(output)
             process = type("Process", (), {
                 "pid": os.getpid(),
-                "stdout": StringIO("MOSAIC_PROGRESS:SCAN:1:1\n"),
+                "stdout": StringIO("MOSAIC_GPU_DEVICE:GPU:Test GPU\nMOSAIC_PROGRESS:SCAN:1:1\n"),
                 "wait": lambda self: 0,
                 "__enter__": lambda self: self,
                 "__exit__": lambda self, *args: None,
             })()
-            with patch("subprocess.Popen", return_value=process) as run:
+            gpu = Mock(name="gpu")
+            gpu.name = "Test GPU"
+            gpu.utilization.return_value = 47
+            with patch("subprocess.Popen", return_value=process) as run, \
+                 patch("core.gpu_monitor.NvidiaGPUMonitor", return_value=gpu) as monitor:
                 self.assertFalse(app.selectbox)
                 app.button[0].click().run()
                 run.assert_not_called()
@@ -176,6 +180,9 @@ class MosaicPageTests(unittest.TestCase):
                               "--reduction", "1.5", "--gzip2"]
             )
             self.assertTrue(any("Activité CPU — ROMAN" in item.value for item in app.markdown))
+            self.assertTrue(any("Activité GPU — ROMAN" in item.value and "47.0 %" in item.value
+                                for item in app.markdown))
+            monitor.assert_called_once_with("Test GPU")
             self.assertTrue(app.success)
             self.assertFalse(app.exception)
 

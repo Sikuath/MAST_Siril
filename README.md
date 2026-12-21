@@ -99,7 +99,7 @@ sans pilote OpenCL peut ne pas apparaître.
 Le mode de calcul souhaité est enregistré dans `mosaic_compute_mode` : `cpu`
 par défaut ou `gpu` si au moins un GPU réussit le test OpenCL au moment de
 l'enregistrement. Le choix est partagé entre les sessions et s'applique aux
-mosaïques JWST et HST ; Roman utilise toujours le CPU. Le mode GPU exige un GPU
+mosaïques JWST, HST et Roman. Le mode GPU exige un GPU
 OpenCL prenant en charge la double précision ; si aucun n'est utilisable,
 le traitement échoue explicitement, sans basculer automatiquement sur CPU.
 
@@ -237,7 +237,7 @@ instrument, filtre, mode et unité. Une barre de progression suit l’analyse et
 l’assemblage. Un terminal affiche la dernière ligne et permet de remonter dans
 l’historique du script. Pendant le traitement, un graphique affiche
 chaque seconde l’activité CPU du processus : 100 % correspond à un cœur logique ; une
-utilisation de plusieurs cœurs peut dépasser 100 %. Pour JWST et HST, un chronomètre
+utilisation de plusieurs cœurs peut dépasser 100 %. Pour JWST, HST et Roman, un chronomètre
 mesure la durée totale du lancement, jusqu'à la fin de l'écriture. Un graphique
 voisin affiche chaque seconde l'utilisation globale du GPU NVIDIA via NVML,
 en modes CPU et GPU ; il comprend donc aussi l'activité des autres processus.
@@ -293,11 +293,15 @@ mosaïques JWST.
 
 Roman prend en charge les FITS `_cal.fits` et `_coadd.fits` produits par le
 convertisseur de l’application, identifiés par `ROMCONV` et `TELESCOP=ROMAN`.
-Ils sont regroupés par produit, cible, instrument, filtre et unité, même entre
-détecteurs WFI. Si la cible manque dans l'en-tête, le dossier de téléchargement
+Ils sont regroupés par produit, cible, instrument et filtre, tous détecteurs
+confondus. Chaque groupe possède sa propre grille ; les filtres doivent être alignés avant
+leur composition. Comme pour HST, la reprojection utilise une interpolation et
+les bords sont pondérés ; le GPU est utilisable en mode OpenCL. La résolution
+reste réglable. Si la cible manque dans l'en-tête, le dossier de téléchargement
 de la cible est utilisé ou, à défaut, l'identifiant du produit. Avant
 assemblage, les images en `DN/s` sont converties en `MJy/sr` avec le facteur
-photométrique de leur ASDF d'origine, qui doit rester à côté du FITS ; les
+photométrique de leur ASDF d'origine, qui doit rester à côté du FITS. Les images
+déjà en `MJy/sr` peuvent être assemblées avec les images ainsi calibrées ; les
 fonds ne sont pas raccordés. Les produits
 `_coadd` de MAST sont déjà des mosaïques ; ils peuvent être réassemblés entre
 eux, mais jamais avec les expositions `_cal`. Les sorties et cartes d’empreinte

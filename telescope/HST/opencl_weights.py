@@ -102,7 +102,7 @@ class OpenCLEdgeWeights:
             self.accumulate = self.cl.Kernel(program, "accumulate")
             self.normalize = self.cl.Kernel(program, "normalize")
         except self.cl.Error as exc:
-            raise RuntimeError(f"Initialisation GPU des poids HST impossible : {exc}") from exc
+            raise RuntimeError(f"Initialisation GPU des poids de bord impossible : {exc}") from exc
 
     def block_size(self, width):
         max_pixels = min(
@@ -112,7 +112,7 @@ class OpenCLEdgeWeights:
         )
         side = min(512, math.isqrt(max_pixels) - 2 * width - 3)
         if side < 1:
-            raise RuntimeError("Mémoire GPU insuffisante pour calculer les poids HST par blocs.")
+            raise RuntimeError("Mémoire GPU insuffisante pour calculer les poids de bord par blocs.")
         return side
 
     def calculate(self, data, width):
@@ -142,7 +142,7 @@ class OpenCLEdgeWeights:
         max_pixels = min(self.device.max_mem_alloc_size // 8, self.device.global_mem_size // 64)
         side = min(512, math.isqrt(max_pixels))
         if side < 1:
-            raise RuntimeError("Mémoire GPU insuffisante pour assembler une mosaïque HST.")
+            raise RuntimeError("Mémoire GPU insuffisante pour assembler la mosaïque.")
         return side
 
     def create_mosaic_tile(self, shape):

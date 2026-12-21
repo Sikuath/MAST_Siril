@@ -219,7 +219,7 @@ def configure_roman_mosaic():
         "Compression FITS GZIP2 sans perte", value=False, key="mosaic_roman_compress"
     )
     st.caption(
-        "Moyenne surfacique, FITS float32 et WCS commun par cible et instrument. "
+        "Détecteurs regroupés par filtre, interpolation pondérée et WCS propre à chaque groupe. "
         "La compression réduit le disque, pas nécessairement la RAM. "
         f"Pixels et taille non compressée estimés : {100 / roman_reduction**2:.1f} % "
         "de la grille native ; dimensions et empreintes peuvent modifier cette estimation."
@@ -319,7 +319,7 @@ def render():
 
     if telescope is not None:
         progress_bar = st.progress(0, text="Préparation du traitement…")
-        monitor_gpu = telescope in ("JWST", "HST")
+        monitor_gpu = telescope in ("JWST", "HST", "ROMAN")
         if monitor_gpu:
             timer = st.empty()
             cpu_column, gpu_column = st.columns(2)

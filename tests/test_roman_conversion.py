@@ -14,6 +14,8 @@ from roman_datamodels import _stnode, datamodels
 
 from core.downloads import DownloadJob
 from core.mast import DownloadCancelled
+from core.opencl_reproject import OpenCLReprojector
+from telescope.HST.opencl_weights import OpenCLEdgeWeights
 from telescope.ROMAN.convert_ROMAN import convert_roman_asdf
 from telescope.ROMAN.ROMAN_Mosaic import create_mosaic, discover_images, load_roman_image, photometric_factor
 
@@ -37,6 +39,67 @@ def write_roman_image(path, mosaic=False, flux=None, photometric_factor=None, sc
 
 
 class RomanConversionTests(unittest.TestCase):
+    def test_combines_calibrated_and_already_converted_units_across_detectors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            asdf = source / "r2026_first_cal.asdf"
+            write_roman_image(asdf, photometric_factor=2.0)
+            first = convert_roman_asdf(asdf)
+            with fits.open(first) as hdul:
+                data = hdul[0].data.copy()
+                header = hdul[0].header.copy()
+            header["DETECTOR"] = "WFI02"
+            header["BUNIT"] = "MJy/sr"
+            fits.PrimaryHDU(data=data * 2 + 8, header=header).writeto(source / "r2026_second_cal.fits")
+            output = source / "output"
+            output.mkdir()
+            groups, ignored = discover_images(source)
+            self.assertEqual(ignored, [])
+            self.assertEqual(len(groups), 1)
+            metadata, images = next(iter(groups.items()))
+            self.assertTrue(create_mosaic(images, metadata, output))
+            mosaic = next(output.glob("*_mosaic.fits"))
+            with fits.open(mosaic) as hdul:
+                self.assertEqual(hdul[0].header["DETECTOR"], "MULTIPLE")
+                self.assertEqual(hdul[0].header["NCOMBINE"], 2)
+                expected, footprint = reproject_interp(
+                    (data * 2 + 4, images[0]["wcs"]),
+                    WCS(hdul[0].header), shape_out=hdul[0].data.shape,
+                )
+                valid = (footprint > 0) & np.isfinite(expected)
+                self.assertTrue(valid.any())
+                np.testing.assert_allclose(hdul[0].data[valid], expected[valid], atol=0.01)
+                history = hdul[0].header["HISTORY"]
+                self.assertTrue(any("PHOTMJSR r2026_first" in line for line in history))
+                self.assertFalse(any("PHOTMJSR r2026_second" in line for line in history))
+
+    def test_gpu_mosaic_matches_cpu_after_roman_photometric_calibration(self):
+        try:
+            gpu = OpenCLReprojector()
+            gpu_weights = OpenCLEdgeWeights(gpu)
+        except RuntimeError as exc:
+            self.skipTest(f"GPU OpenCL double précision indisponible : {exc}")
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            for name, factor in (("r2026_first", 2.0), ("r2026_second", 1.0)):
+                asdf = source / f"{name}_cal.asdf"
+                write_roman_image(asdf, photometric_factor=factor)
+                convert_roman_asdf(asdf)
+            groups, ignored = discover_images(source)
+            self.assertEqual(ignored, [])
+            metadata, images = next(iter(groups.items()))
+            cpu, gpu_output = source / "cpu", source / "gpu"
+            cpu.mkdir()
+            gpu_output.mkdir()
+            self.assertTrue(create_mosaic(images, metadata, cpu))
+            self.assertTrue(create_mosaic(images, metadata, gpu_output, gpu=gpu, gpu_weights=gpu_weights))
+            paths = list(cpu.glob("*.fits"))
+            self.assertEqual(len(paths), 2)
+            for path in paths:
+                with fits.open(path) as expected, fits.open(gpu_output / path.name) as actual:
+                    np.testing.assert_allclose(actual[0].data, expected[0].data, rtol=1e-6, atol=1e-5)
+                    self.assertIn("Roman interpolation: GPU OpenCL.", actual[0].header["HISTORY"])
+
     def test_mosaic_calibrates_existing_fits_using_original_asdf(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)
@@ -97,7 +160,7 @@ class RomanConversionTests(unittest.TestCase):
                 photometric_factor(image)
             output_dir = Path(folder) / "output"
             output_dir.mkdir()
-            self.assertFalse(create_mosaic([image], ("cal", "cible", "WFI", "F062", "DN/s"), output_dir))
+            self.assertFalse(create_mosaic([image], ("cal", "cible", "WFI", "F062"), output_dir))
             self.assertFalse(list(output_dir.iterdir()))
 
             other = Path(folder) / "incomplete_cal.asdf"
