@@ -131,8 +131,18 @@ Dans **Recherche MAST** :
    bleu clair. Cochez les observations d’images de niveau de calibration 2 ou 3 et
    comparez leurs empreintes dans **Couverture des filtres**. Choisissez une
    observation comme zone de référence : la carte et les pourcentages montrent
-   la couverture estimée de chaque groupe et la zone commune. Les observations
-   sont regroupées par combinaison de filtres, mission, instrument et cible ;
+   la couverture estimée de chaque groupe et la zone commune.
+   La case facultative **Afficher le fond de ciel DSS** superpose une image
+   indicative du relevé DSS2 rouge (POSS-II/UKSTU) fournie par STScI/MAST,
+   reprojetée sur les coordonnées de la grille. Elle ne représente pas
+   nécessairement les filtres ou observations sélectionnés. Les données DSS sont réservées à un usage
+   non commercial : licence [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+   et [titulaires des droits](https://archive.stsci.edu/publishing/data-use).
+   La requête est limitée à 60 minutes d’arc par côté ; toute couverture
+   partielle ou indisponibilité est signalée sans masquer la grille. Les
+   résultats sont conservés en cache pendant 24 heures.
+   Les observations sont regroupées par combinaison de filtres, mission,
+   instrument et cible ;
    les empreintes absentes ou non interprétables sont signalées. À droite de la
    carte, ouvrez **Observations candidates** pour voir les observations non
    cochées du même groupe susceptibles de combler la référence ou d'étendre la

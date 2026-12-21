@@ -19,3 +19,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Digitized Sky Survey (DSS) data
+
+The MIT License above applies exclusively to the MAST_Siril software and its source code. It does not apply to images or other data retrieved from external astronomical archives.
+
+Digitized Sky Survey (DSS) images and derived products retrieved through STScI/MAST are subject to the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0).
+
+License:
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+DSS data may not be used for commercial purposes without appropriate authorization.
+
+Copyright holders depend on the photographic survey plates used. Users must respect the applicable copyright notices and attribution requirements.
+
+Please consult the official STScI/MAST documentation for complete information:
+
+https://archive.stsci.edu/publishing/data-use
+
+https://archive.stsci.edu/publishing/data-use#acknowledgements

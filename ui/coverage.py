@@ -7,9 +7,17 @@ from core.coverage import (
     calculate_coverage,
     coverage_group,
     matching_candidate_ids,
+    parse_region,
+    projection_center,
     suggest_mosaic_observations,
 )
 from core.mast import get_obsid
+from core.sky_background import (
+    coverage_wcs,
+    dss_request_parameters,
+    fetch_dss_fits,
+    project_dss_background,
+)
 
 
 def boundary_records(geometry, label, prefix, tolerance):
@@ -42,7 +50,7 @@ def boundary_records(geometry, label, prefix, tolerance):
     return records
 
 
-def coverage_chart(reference, filters, common):
+def coverage_bounds(reference, filters):
     geometries = [
         item["geometry"] for item in filters.values() if item["geometry"] is not None
     ]
@@ -54,6 +62,20 @@ def coverage_chart(reference, filters, common):
     extent = max(xmax - xmin, ymax - ymin) * 1.1
     xmid = (xmin + xmax) / 2
     ymid = (ymin + ymax) / 2
+    return (xmid - extent / 2, ymid - extent / 2,
+            xmid + extent / 2, ymid + extent / 2)
+
+
+@st.cache_data(ttl=24 * 3600, max_entries=32, show_spinner=False)
+def cached_dss_background(center, bounds):
+    wcs = coverage_wcs(center, bounds)
+    parameters = dss_request_parameters(wcs, 550)
+    return project_dss_background(fetch_dss_fits(parameters), wcs)
+
+
+def coverage_chart(reference, filters, common, background=None):
+    xmin, ymin, xmax, ymax = coverage_bounds(reference, filters)
+    extent = xmax - xmin
     tolerance = extent / 3000
     records = [
         record
@@ -62,11 +84,11 @@ def coverage_chart(reference, filters, common):
     ]
     x = alt.X(
         "x:Q", title="Est / ouest (minutes d'arc)",
-        scale=alt.Scale(domain=[xmid + extent / 2, xmid - extent / 2], zero=False),
+        scale=alt.Scale(domain=[xmax, xmin], zero=False),
     )
     y = alt.Y(
         "y:Q", title="Nord / sud (minutes d'arc)",
-        scale=alt.Scale(domain=[ymid - extent / 2, ymid + extent / 2], zero=False),
+        scale=alt.Scale(domain=[ymin, ymax], zero=False),
     )
     base = alt.Chart(alt.InlineData(values=records)).mark_line(strokeWidth=4).encode(
         x=x, y=y, color=alt.Color(
@@ -83,11 +105,17 @@ def coverage_chart(reference, filters, common):
             color=color, strokeWidth=2, strokeDash=dashed
         ).encode(x=x, y=y, detail="contour:N", order="point:Q")
 
-    return (
-        base
-        + outline(reference, "#ffffff", [6, 4])
-        + outline(common, "#ffe066", [2, 3])
-    ).properties(width=550, height=550).configure(
+    layers = []
+    if background:
+        image = alt.Chart(alt.InlineData(values=[{
+            "x": xmax, "x2": xmin, "y": ymax, "y2": ymin, "url": background,
+        }])).mark_image(
+            opacity=0.25, align="left", baseline="top", aspect=False
+        ).encode(x=x, x2="x2:Q", y=y, y2="y2:Q", url="url:N")
+        layers.append(image)
+    layers.extend((base, outline(reference, "#ffffff", [6, 4]),
+                   outline(common, "#ffe066", [2, 3])))
+    return alt.layer(*layers).properties(width=550, height=550).configure(
         background="#0a1121"
     ).configure_view(
         fill="#0a1121", stroke="#44536b"
@@ -179,8 +207,30 @@ def render_observation_coverage(observations, candidates=()):
     )
     chart_column, suggestions_column = st.columns([3, 2], gap="large")
     with chart_column:
+        show_background = st.checkbox(
+            "Afficher le fond de ciel DSS",
+            key="coverage_dss_background",
+            help="Image DSS récupérée sur STScI/MAST et reprojetée sur la grille.",
+        )
+        background = None
+        if show_background:
+            st.caption(
+                "Fond indicatif DSS2 rouge (POSS-II/UKSTU), fourni par STScI/MAST ; "
+                "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) "
+                "et [titulaires des droits](https://archive.stsci.edu/publishing/data-use). "
+                "L'image peut différer des observations sélectionnées."
+            )
+            try:
+                center = tuple(projection_center(parse_region(by_id[reference_id].get("s_region"))))
+                bounds = coverage_bounds(reference, filters)
+                with st.spinner("Chargement du fond DSS…"):
+                    background, survey, partial = cached_dss_background(center, bounds)
+                if partial:
+                    st.warning(f"Le fond DSS ({survey}) ne couvre qu'une partie de la grille.")
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.warning(f"Fond de ciel DSS indisponible : {exc}")
         st.altair_chart(
-            coverage_chart(reference, filters, common),
+            coverage_chart(reference, filters, common, background),
             width="content",
             height=min(1200, 590 + 15 * len(filters)),
             theme=None,
