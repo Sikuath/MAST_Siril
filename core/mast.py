@@ -330,7 +330,16 @@ def search_observations(ra, dec, radius, cancellation=None, page_callback=None):
         "Mast.Caom.Filtered.Position",
         {
             "columns": "*",
-            "filters": [],
+            "filters": [
+                {
+                    "paramName": "dataproduct_type",
+                    "values": ["IMAGE"],
+                },
+                {
+                    "paramName": "calib_level",
+                    "values": [2, 3],
+                },
+            ],
             "position": f"{ra}, {dec}, {radius}",
         },
         cancellation=cancellation,
