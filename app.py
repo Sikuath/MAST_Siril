@@ -6,7 +6,11 @@ import streamlit as st
 from ui.sidebar import render_sidebar
 
 
-st.set_page_config(page_title="MAST Siril Explorer", page_icon="🔭", layout="wide")
+st.set_page_config(
+    page_title="MAST Siril Explorer",
+    page_icon=str(Path(__file__).parent / "assets" / "Icone.png"),
+    layout="wide"
+)
 
 css_path = Path(__file__).parent / "ui" / "style.css"
 background_path = Path(__file__).parent / "ui" / "pages" / "background.jpg"
