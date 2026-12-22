@@ -5,7 +5,12 @@ import streamlit as st
 
 def render_sidebar(configuration_page=None):
     with st.sidebar:
-        st.title("🔭 MAST Siril")
+        logo_column, title_column = st.columns([1, 4], vertical_alignment="center")
+        logo_column.image(
+            Path(__file__).resolve().parents[1] / "assets" / "Icone.png",
+            width=20,
+        )
+        title_column.title("MAST Siril")
         st.caption("Explorer les observations des télescopes spaciaux, récupérer les fichiers pour les traiter")
         if configuration_page is not None:
             st.page_link(configuration_page, label="Configuration", icon="⚙️")

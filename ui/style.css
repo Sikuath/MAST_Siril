@@ -57,6 +57,14 @@ section[data-testid="stSidebar"] h3 {
     transition: background-color 150ms ease, color 150ms ease;
 }
 
+[data-testid="stSidebarNav"] img[alt="Siril"] {
+    width: 18px;
+    height: 18px;
+    max-width: 28px !important;
+    max-height: 28px !important;
+    object-fit: contain;
+}
+
 [data-testid="stSidebar"] a {
     color: #a9c8ff !important;
 }

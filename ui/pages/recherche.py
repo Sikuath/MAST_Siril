@@ -312,7 +312,12 @@ def render_download_controls(products, selected_indices, root, target):
 
 
 def render():
-    st.title("🔭 MAST Siril Explorer")
+    logo_column, title_column = st.columns([1, 12], vertical_alignment="center")
+    logo_column.image(
+        Path(__file__).resolve().parents[2] / "assets" / "Icone.png",
+        width=28,
+    )
+    title_column.title("MAST Siril Explorer")
     st.caption("Exploration MAST et traitement Siril")
     st.markdown(
         "Recherchez des observations spatiales, choisissez les produits scientifiques, "

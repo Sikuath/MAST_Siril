@@ -5,6 +5,29 @@ from streamlit.testing.v1 import AppTest
 
 
 class SidebarTests(unittest.TestCase):
+    def test_logo_is_displayed_in_sidebar_and_search_page(self):
+        def app():
+            from ui.sidebar import render_sidebar
+
+            render_sidebar()
+
+        sidebar_result = AppTest.from_function(app).run()
+        self.assertFalse(sidebar_result.exception)
+        self.assertEqual(len(sidebar_result.sidebar.image), 1)
+        self.assertEqual(
+            [title.value for title in sidebar_result.sidebar.title],
+            ["MAST Siril"],
+        )
+
+        search_page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        search_result = AppTest.from_file(str(search_page)).run()
+        self.assertFalse(search_result.exception)
+        self.assertEqual(len(search_result.image), 1)
+        self.assertEqual(
+            [title.value for title in search_result.title],
+            ["MAST Siril Explorer"],
+        )
+
     def test_telescope_documentation_is_displayed_before_mast_portal(self):
         def app():
             from ui.sidebar import render_sidebar

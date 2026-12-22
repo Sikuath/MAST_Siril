@@ -6,9 +6,16 @@ import streamlit as st
 from ui.sidebar import render_sidebar
 
 
+logo_path = Path(__file__).resolve().parent / "assets" / "Icone.png"
+siril_icon_path = Path(__file__).resolve().parent / "assets" / "Siril.png"
+logo_data_uri = f"data:image/png;base64,{base64.b64encode(logo_path.read_bytes()).decode('ascii')}"
+siril_icon_data_uri = (
+    f"data:image/png;base64,{base64.b64encode(siril_icon_path.read_bytes()).decode('ascii')}"
+)
+
 st.set_page_config(
     page_title="MAST Siril Explorer",
-    page_icon=str(Path(__file__).parent / "assets" / "Icone.png"),
+    page_icon=str(logo_path),
     layout="wide"
 )
 
@@ -25,10 +32,19 @@ configuration_page = st.Page(
     "ui/pages/configuration.py", title="Configuration", icon="⚙️", visibility="hidden"
 )
 pages = [
-    st.Page("ui/pages/recherche.py", title="Recherche MAST", icon="🔭", default=True),
+    st.Page(
+        "ui/pages/recherche.py",
+        title=f"![MAST Siril]({logo_data_uri}) Recherche MAST",
+        icon="",
+        default=True,
+    ),
     st.Page("ui/pages/mosaiques.py", title="Mosaïques", icon="🧩"),
     st.Page("ui/pages/palettes_jwst.py", title="Recomposition et palettes", icon="🎨"),
-    st.Page("ui/pages/traitement_siril.py", title="Ouverture de Siril", icon="🌌"),
+    st.Page(
+        "ui/pages/traitement_siril.py",
+        title=f"![Siril]({siril_icon_data_uri}) Ouverture de Siril",
+        icon="",
+    ),
     configuration_page,
 ]
 page = st.navigation(pages, position="sidebar")
