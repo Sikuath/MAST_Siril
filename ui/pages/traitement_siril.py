@@ -1,10 +1,17 @@
+from pathlib import Path
+
 import streamlit as st
 
 from core.siril import launch_siril_gui
 
 
 def render():
-    st.title("⚙️ Ouverture de Siril")
+    logo_column, title_column = st.columns([1, 12], vertical_alignment="center")
+    logo_column.image(
+        Path(__file__).resolve().parents[2] / "assets" / "Siril.png",
+        width=50,
+    )
+    title_column.title("Ouverture de Siril")
     st.caption("Siril s'ouvre sur l'ordinateur qui exécute l'application.")
 
     retry = st.button("Ouvrir Siril à nouveau", type="primary")

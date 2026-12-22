@@ -14,7 +14,7 @@ siril_icon_data_uri = (
 )
 
 st.set_page_config(
-    page_title="MAST Siril Explorer",
+    page_title="MAST Siril",
     page_icon=str(logo_path),
     layout="wide"
 )

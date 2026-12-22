@@ -58,6 +58,8 @@ class SirilGuiTests(unittest.TestCase):
         with patch("core.siril.launch_siril_gui", side_effect=RuntimeError("introuvable")):
             app = AppTest.from_file(str(page)).run()
         self.assertFalse(app.exception)
+        self.assertEqual(len(app.image), 1)
+        self.assertEqual(app.title[0].value, "Ouverture de Siril")
         self.assertIn("introuvable", app.error[0].value)
 
 

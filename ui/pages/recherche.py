@@ -138,7 +138,7 @@ def render_mast_search_status():
         if job["cancellation"].cancelled:
             st.info("Annulation de la recherche MAST en cours…")
         else:
-            st.info("Recherche de la cible et des observations MAST…")
+            st.info("Recherche de la cible et des observations MAST. Patientez, la recherche peut prendre plusieurs minutes.")
             if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
                 job["cancellation"].cancel()
                 st.info("Annulation demandée à MAST…")
@@ -315,9 +315,9 @@ def render():
     logo_column, title_column = st.columns([1, 12], vertical_alignment="center")
     logo_column.image(
         Path(__file__).resolve().parents[2] / "assets" / "Icone.png",
-        width=28,
+        width=50,
     )
-    title_column.title("MAST Siril Explorer")
+    title_column.title("Recherche MAST")
     st.caption("Exploration MAST et traitement Siril")
     st.markdown(
         "Recherchez des observations spatiales, choisissez les produits scientifiques, "
