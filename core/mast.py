@@ -211,7 +211,7 @@ def mast_request(service, params, cancellation=None, page_callback=None):
         "service": service,
         "params": params,
         "format": "json",
-        "pagesize": 5000,
+        "pagesize": 2000,
         "page": 1,
     }
     deadline = time.monotonic() + 600
@@ -327,8 +327,12 @@ def resolve_target_or_coordinates(target, cancellation=None):
 
 def search_observations(ra, dec, radius, cancellation=None, page_callback=None):
     return mast_request(
-        "Mast.Caom.Cone",
-        {"ra": ra, "dec": dec, "radius": radius},
+        "Mast.Caom.Filtered.Position",
+        {
+            "columns": "*",
+            "filters": [],
+            "position": f"{ra}, {dec}, {radius}",
+        },
         cancellation=cancellation,
         page_callback=page_callback,
     )
