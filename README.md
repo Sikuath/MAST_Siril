@@ -13,7 +13,9 @@ et ouvrir l'interface graphique de Siril.
 - Recherche d’une cible par nom résolu par MAST ou par coordonnées en degrés
   (`RA, DEC`).
 - Recherche MAST en tâche de fond, avec possibilité d’annuler une recherche en
-  cours.
+  cours. Les observations dont l'empreinte intersecte le cercle sont recherchées ;
+  un tableau compte par télescope les observations filtrées au fur et à mesure
+  de la réception des pages de résultats.
 - Filtrage des observations par mission : JWST, Roman, HST, Euclid, Spitzer,
   GALEX, Chandra ou XMM, ainsi qu’une option « Toutes ». TESS, Kepler et FUSE
   sont masquées et exclues des résultats.
@@ -137,7 +139,9 @@ Dans **Recherche MAST** :
    forme `RA, DEC` en degrés (par exemple `274.7, -13.8`).
 2. Choisissez une mission et un rayon de recherche, puis lancez la recherche.
    Le bouton **Arrêter la recherche MAST** permet de l’annuler pendant son
-   exécution.
+   exécution. Le tableau compte les images de niveau 2 ou 3 par télescope,
+   selon le filtre choisi. MAST transmet les résultats par pages après son
+   calcul initial : le tableau peut donc rester vide pendant cette attente.
 3. Cliquez sur une ligne pour afficher son aperçu ; la ligne active apparaît en
    bleu clair. Cochez les observations d’images de niveau de calibration 2 ou 3 et
    comparez leurs empreintes dans **Couverture des filtres**. Choisissez une

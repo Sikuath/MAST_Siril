@@ -3,6 +3,7 @@ import http.client
 import json
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -123,6 +124,10 @@ class MastRequestCancellation:
         if self.cancelled:
             raise MastRequestCancelled("Recherche MAST annulée.")
 
+    def wait(self, seconds):
+        if self._event.wait(seconds):
+            raise MastRequestCancelled("Recherche MAST annulée.")
+
     def attach_response(self, response):
         with self._lock:
             if self.cancelled:
@@ -136,14 +141,7 @@ class MastRequestCancellation:
                 self._response = None
 
 
-def mast_request(service, params, cancellation=None):
-    payload = {
-        "service": service,
-        "params": params,
-        "format": "json",
-        "pagesize": 5000,
-        "page": 1,
-    }
+def _mast_request_page(payload, timeout, cancellation):
     request = urllib.request.Request(
         MAST_API,
         data=urllib.parse.urlencode(
@@ -160,7 +158,7 @@ def mast_request(service, params, cancellation=None):
     try:
         if cancellation:
             cancellation.check()
-        response = urllib.request.urlopen(request, timeout=120)
+        response = urllib.request.urlopen(request, timeout=timeout)
         if cancellation:
             cancellation.attach_response(response)
         with response:
@@ -205,14 +203,93 @@ def mast_request(service, params, cancellation=None):
         if cancellation and response is not None:
             cancellation.detach_response(response)
 
-    if isinstance(result, dict):
-        if result.get("status") == "ERROR":
-            raise RuntimeError(result.get("msg", "Erreur retournée par MAST."))
-        result = result.get("data", result)
-
-    if not isinstance(result, list):
-        raise RuntimeError("Réponse MAST inattendue.")
     return result
+
+
+def mast_request(service, params, cancellation=None, page_callback=None):
+    payload = {
+        "service": service,
+        "params": params,
+        "format": "json",
+        "pagesize": 5000,
+        "page": 1,
+    }
+    deadline = time.monotonic() + 600
+    records = []
+    total_pages = None
+    total_rows = None
+
+    while True:
+        if cancellation:
+            cancellation.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("La recherche MAST a dépassé le délai de 10 minutes.")
+        result = _mast_request_page(payload, min(500, remaining), cancellation)
+        if isinstance(result, list):
+            if payload["page"] != 1:
+                raise RuntimeError("Pagination MAST inattendue.")
+            if page_callback:
+                page_callback(result)
+            return result
+        if not isinstance(result, dict):
+            raise RuntimeError("Réponse MAST inattendue.")
+
+        status = result.get("status")
+        if status == "ERROR":
+            raise RuntimeError(result.get("msg") or "Erreur retournée par MAST.")
+        if status == "EXECUTING":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("La recherche MAST a dépassé le délai de 10 minutes.")
+            if cancellation:
+                cancellation.wait(min(1, remaining))
+            else:
+                time.sleep(min(1, remaining))
+            continue
+        if status not in (None, "", "COMPLETE"):
+            raise RuntimeError(f"État de réponse MAST inattendu : {status}.")
+
+        page_records = result.get("data")
+        if not isinstance(page_records, list):
+            raise RuntimeError("Réponse MAST inattendue : données absentes ou invalides.")
+        paging = result.get("paging")
+        if paging is None:
+            if total_pages is not None:
+                raise RuntimeError("Pagination MAST absente dans une page de résultats.")
+            records.extend(page_records)
+            if page_callback:
+                page_callback(page_records)
+            return records
+        if not isinstance(paging, dict):
+            raise RuntimeError("Pagination MAST invalide.")
+        current_page = paging.get("page")
+        pages = paging.get("pagesFiltered")
+        rows = paging.get("rowsFiltered")
+        if (
+            type(current_page) is not int
+            or type(pages) is not int
+            or (rows is not None and (type(rows) is not int or rows < 0))
+            or current_page != payload["page"]
+            or pages < 0
+            or (pages == 0 and (current_page != 1 or page_records))
+            or (pages > 0 and current_page > pages)
+            or (total_pages is not None and pages != total_pages)
+            or (total_rows is not None and rows != total_rows)
+        ):
+            raise RuntimeError("Pagination MAST incohérente.")
+        total_pages = pages
+        total_rows = rows
+        records.extend(page_records)
+        if current_page >= total_pages:
+            if total_rows is not None and len(records) != total_rows:
+                raise RuntimeError("Résultats MAST incomplets : pagination incohérente.")
+            if page_callback:
+                page_callback(page_records)
+            return records
+        if page_callback:
+            page_callback(page_records)
+        payload["page"] += 1
 
 
 def resolve_target(target, cancellation=None):
@@ -248,11 +325,12 @@ def resolve_target_or_coordinates(target, cancellation=None):
     return ra, dec, target
 
 
-def search_observations(ra, dec, radius, cancellation=None):
+def search_observations(ra, dec, radius, cancellation=None, page_callback=None):
     return mast_request(
         "Mast.Caom.Cone",
         {"ra": ra, "dec": dec, "radius": radius},
         cancellation=cancellation,
+        page_callback=page_callback,
     )
 
 

@@ -11,6 +11,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from core.dictionary import telescope_key
 from ui.coverage import render_observation_coverage
 from ui.observation_table import declare_observation_table
 from core.downloads import (
@@ -85,6 +86,16 @@ def save_observation_selections(generation):
 
 def run_mast_search(job):
     cancellation = job["cancellation"]
+
+    def update_counts(page):
+        counts = Counter(job["counts"])
+        for obs in page:
+            if mission_matches(obs, job["mission"]) and is_science_image_observation(obs):
+                telescope = telescope_key(obs.get("obs_collection"))
+                telescope = telescope or str(obs.get("obs_collection") or "").strip() or "Inconnu"
+                counts[telescope] += 1
+        job["counts"] = dict(counts)
+
     try:
         ra, dec, canonical = resolve_target_or_coordinates(
             job["target"], cancellation=cancellation
@@ -94,6 +105,7 @@ def run_mast_search(job):
             dec,
             job["radius"],
             cancellation=cancellation,
+            page_callback=update_counts,
         )
         cancellation.check()
         observations = [
@@ -122,6 +134,20 @@ def render_mast_search_status():
         return
 
     if job["status"] == "running":
+        st.caption(
+            "Observations d'images de niveau 2 ou 3 reçues par télescope. "
+            "MAST les transmet par pages, après son calcul initial."
+        )
+        counts = job["counts"]
+        st.dataframe(
+            pd.DataFrame(
+                [(telescope, count) for telescope, count in sorted(counts.items())],
+                columns=["Télescope", "Observations trouvées"],
+            ),
+            hide_index=True,
+            width=400,
+            height=150,
+        )
         if job["cancellation"].cancelled:
             st.info("Annulation de la recherche MAST en cours…")
         else:
@@ -383,6 +409,7 @@ def render():
         st.session_state.pop("mast_search_notice", None)
         job = {
             "cancellation": MastRequestCancellation(),
+            "counts": {},
             "download_root": download_root,
             "mission": mission,
             "radius": radius,
