@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { margin: 0; color: #f4f7ff; font: 14px sans-serif; }
+    #aladin { width: 100%; height: 550px; }
+    #status { margin: 10px 0; min-height: 1.5em; }
+    #continue {
+      padding: 0.5rem 1rem; color: white; background: #4c83ed;
+      border: 1px solid #99bfff; border-radius: 0.5rem; cursor: pointer;
+    }
+    #continue:disabled { opacity: 0.5; cursor: not-allowed; }
+    #error { color: #ff9a9a; }
+  </style>
+</head>
+<body>
+  <div id="aladin"></div>
+  <p id="status" aria-live="polite">Chargement d'Aladin Lite…</p>
+  <p id="error" role="alert"></p>
+  <button id="continue" type="button" disabled>Continuer vers la recherche MAST</button>
+  <script>
+    const status = document.getElementById("status");
+    const error = document.getElementById("error");
+    const continueButton = document.getElementById("continue");
+    let args;
+    let viewer;
+    let overlay;
+    let initializing = false;
+
+    function send(type, data) {
+      window.parent.postMessage({isStreamlitMessage: true, type, ...data}, "*");
+    }
+
+    function showError(message) {
+      status.textContent = "Carte indisponible.";
+      error.textContent = message;
+      continueButton.disabled = true;
+    }
+
+    function currentView() {
+      const [ra, dec] = viewer.getRaDec();
+      const fov = viewer.getFoV();
+      let radius = Math.min(...fov) / 2;
+      if (radius >= 0.001 - 1e-9 && radius <= 10 + 1e-9) {
+        radius = Math.max(0.001, Math.min(10, radius));
+      }
+      return {ra: ((ra % 360) + 360) % 360, dec, radius};
+    }
+
+    function updateView() {
+      if (!viewer || !overlay) return;
+      const view = currentView();
+      const valid = Object.values(view).every(Number.isFinite)
+        && view.dec >= -90 && view.dec <= 90
+        && view.radius >= 0.001 && view.radius <= 10;
+      overlay.removeAll();
+      if (!valid) {
+        status.textContent = "Ajustez le zoom pour obtenir un rayon entre 0,001° et 10°.";
+        continueButton.disabled = true;
+        return;
+      }
+      overlay.add(A.circle(view.ra, view.dec, view.radius));
+      status.textContent = `RA : ${view.ra.toFixed(6)}° · DEC : ${view.dec.toFixed(6)}° · Rayon : ${view.radius.toFixed(4)}°`;
+      error.textContent = "";
+      continueButton.disabled = false;
+    }
+
+    function startAladin() {
+      if (!args || !window.A || viewer || initializing) return;
+      initializing = true;
+      A.init.then(() => {
+        const container = document.getElementById("aladin");
+        viewer = A.aladin("#aladin", {
+          target: `${args.ra} ${args.dec}`,
+          fov: args.radius * 2 * Math.max(1, container.clientWidth / container.clientHeight),
+          survey: "P/DSS2/color",
+          cooFrame: "equatorial",
+        });
+        overlay = A.graphicOverlay({color: "#ffcc33", lineWidth: 2});
+        viewer.addOverlay(overlay);
+        viewer.on("positionChanged", updateView);
+        viewer.on("zoomChanged", updateView);
+        viewer.on("resizeChanged", updateView);
+        updateView();
+      }).catch(reason => {
+        console.error("Aladin Lite :", reason);
+        showError("Impossible d'initialiser Aladin Lite. Vérifiez la connexion Internet et WebGL.");
+      });
+    }
+
+    continueButton.addEventListener("click", () => {
+      if (!viewer || continueButton.disabled) return;
+      const view = currentView();
+      if (!Object.values(view).every(Number.isFinite) || view.radius < 0.001 || view.radius > 10) {
+        updateView();
+        return;
+      }
+      continueButton.disabled = true;
+      send("streamlit:setComponentValue", {value: view, dataType: "json"});
+    });
+
+    window.addEventListener("message", event => {
+      if (event.source !== window.parent || event.data.type !== "streamlit:render") return;
+      args = event.data.args;
+      startAladin();
+    });
+    send("streamlit:componentReady", {apiVersion: 1});
+    new ResizeObserver(() => {
+      send("streamlit:setFrameHeight", {height: Math.ceil(document.body.getBoundingClientRect().height + 8)});
+    }).observe(document.body);
+    window.aladinLoadFailed = () => showError("Impossible de charger Aladin Lite. Vérifiez la connexion Internet.");
+    setTimeout(() => {
+      if (!viewer) showError("Le chargement d'Aladin Lite a expiré. Vérifiez la connexion Internet et WebGL.");
+    }, 30000);
+  </script>
+  <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/3.9.5/aladin.js"
+          onload="startAladin()" onerror="aladinLoadFailed()"></script>
+</body>
+</html>

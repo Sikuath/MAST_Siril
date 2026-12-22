@@ -8,6 +8,8 @@ et ouvrir l'interface graphique de Siril.
 
 ## Fonctionnalités
 
+- Préparation de la recherche avec Aladin Lite : exploration de la carte céleste,
+  puis transmission de son centre et de son rayon à la recherche MAST.
 - Recherche d’une cible par nom résolu par MAST ou par coordonnées en degrés
   (`RA, DEC`).
 - Recherche MAST en tâche de fond, avec possibilité d’annuler une recherche en
@@ -119,6 +121,15 @@ existante visant `siril-cli` est adaptée pour lancer `siril` à la place.
 ## Utilisation
 
 ### Recherche et téléchargement
+
+Dans **Recherche Aladin**, saisissez une cible, puis affichez la carte.
+Déplacez-la ou zoomez pour choisir la zone : le cercle jaune est centré
+sur la carte et son rayon correspond à la moitié du plus petit côté du champ.
+**Continuer vers la recherche MAST** transmet les coordonnées centrales et ce
+rayon, qui doit être compris entre 0,001° et 10°. La recherche MAST reste
+accessible directement. La carte nécessite une connexion Internet, WebGL et
+charge [Aladin Lite](https://github.com/cds-astro/aladin-lite) auprès du CDS ;
+elle affiche initialement le relevé DSS colored, modifiable dans Aladin.
 
 Dans **Recherche MAST** :
 

@@ -33,10 +33,15 @@ configuration_page = st.Page(
 )
 pages = [
     st.Page(
+        "ui/pages/recherche_aladin.py",
+        title="Recherche Aladin",
+        icon="🌌",
+        default=True,
+    ),
+    st.Page(
         "ui/pages/recherche_mast.py",
         title=f"![MAST Siril]({logo_data_uri}) Recherche MAST",
         icon="",
-        default=True,
     ),
     st.Page("ui/pages/mosaiques.py", title="Mosaïques", icon="🧩"),
     st.Page("ui/pages/palettes_jwst.py", title="Recomposition et palettes", icon="🎨"),

@@ -37,7 +37,7 @@ from core.mast import (
     product_size,
     product_preference_score,
     remote_product_size,
-    resolve_target,
+    resolve_target_or_coordinates,
     resize_preview_image,
     search_observations,
 )
@@ -86,22 +86,9 @@ def save_observation_selections(generation):
 def run_mast_search(job):
     cancellation = job["cancellation"]
     try:
-        target_value = job["target"].strip()
-        if not target_value:
-            raise ValueError("Saisissez un nom de cible ou des coordonnées.")
-        if "," in target_value:
-            parts = target_value.split(",")
-            if len(parts) != 2:
-                raise ValueError("Coordonnées attendues sous la forme RA, DEC.")
-            ra, dec = (float(part.strip()) for part in parts)
-            if not 0 <= ra < 360 or not -90 <= dec <= 90:
-                raise ValueError("RA doit être entre 0 et 360° et DEC entre -90 et 90°.")
-            canonical = target_value
-        else:
-            ra, dec, canonical = resolve_target(
-                target_value,
-                cancellation=cancellation,
-            )
+        ra, dec, canonical = resolve_target_or_coordinates(
+            job["target"], cancellation=cancellation
+        )
         observations = search_observations(
             ra,
             dec,
@@ -329,11 +316,18 @@ def render():
         st.error(f"Configuration du dossier de données invalide : {exc}")
         return
 
+    pending_search = st.session_state.pop("aladin_to_mast", None)
+    if pending_search is not None:
+        st.session_state["mast_target_input"] = pending_search["target"]
+        st.session_state["mast_radius_input"] = pending_search["radius"]
+    st.session_state.setdefault("mast_target_input", "M16")
+    st.session_state.setdefault("mast_radius_input", 0.15)
+
     with st.form("search_form"):
         col1, col2 = st.columns([3, 1])
         target_input = col1.text_input(
             "Cible astronomique",
-            value="M16",
+            key="mast_target_input",
             help="Nom MAST ou coordonnées en degrés sous la forme RA, DEC (ex. 274.7, -13.8).",
             width=360,
         )
@@ -351,8 +345,9 @@ def render():
             "Rayon de recherche (degrés)",
             min_value=0.001,
             max_value=10.0,
-            value=0.15,
+            key="mast_radius_input",
             step=0.05,
+            format="%.6f",
             width=260,
         )
         download_root = col4.text_input(

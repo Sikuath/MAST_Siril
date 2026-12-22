@@ -233,6 +233,21 @@ def resolve_target(target, cancellation=None):
     )
 
 
+def resolve_target_or_coordinates(target, cancellation=None):
+    target = target.strip()
+    if not target:
+        raise ValueError("Saisissez un nom de cible ou des coordonnées.")
+    if "," not in target:
+        return resolve_target(target, cancellation=cancellation)
+    parts = target.split(",")
+    if len(parts) != 2:
+        raise ValueError("Coordonnées attendues sous la forme RA, DEC.")
+    ra, dec = (float(part.strip()) for part in parts)
+    if not 0 <= ra < 360 or not -90 <= dec <= 90:
+        raise ValueError("RA doit être entre 0 et 360° et DEC entre -90 et 90°.")
+    return ra, dec, target
+
+
 def search_observations(ra, dec, radius, cancellation=None):
     return mast_request(
         "Mast.Caom.Cone",

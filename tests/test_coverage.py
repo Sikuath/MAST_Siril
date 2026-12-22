@@ -68,6 +68,7 @@ class CoverageTests(unittest.TestCase):
             {**observation("2", "F200W", ""), "obs_collection": "HST"},
         ]
         app.run()
+        app.switch_page("ui/pages/recherche_mast.py").run()
         self.assertFalse(app.exception)
         self.assertTrue(any("Aperçu MAST" in heading.value for heading in app.subheader))
         components = app.get("component_instance")
