@@ -128,7 +128,7 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertFalse(selected)
 
     def test_page_counts_selected_products_by_filter_and_unknown(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["products"] = [
             product("1", _filters="F444W", _auto_selected=True),
@@ -144,7 +144,7 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertNotIn("F335M", summary)
 
     def test_page_loads_roman_asdf_and_explains_processing_limit(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         roman = observation("1", "F158", "POLYGON 0 0 2 0 2 1 0 1")
         filename = "r01090_p_v03038001001001_014m38x54y49_f158_coadd.asdf"
@@ -180,7 +180,7 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertTrue(any("ASDF" in warning.value for warning in app.warning))
 
     def test_roman_size_lookup_failure_keeps_product_selectable(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         roman = observation("1", "F158", "POLYGON 0 0 2 0 2 1 0 1")
         filename = "r01089_p_v03038001001001_014m38x54y49_f158_coadd.asdf"
@@ -212,7 +212,7 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertTrue(any("1 taille(s) inconnue(s)" in text.value for text in app.markdown))
 
     def test_page_preselects_without_downloading_and_invalidates_on_reference_change(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = self.observations[:2]
         app.session_state["selected_observation_ids"] = ["1", "2"]

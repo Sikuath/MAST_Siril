@@ -426,7 +426,7 @@ class DownloadCancellationTests(unittest.TestCase):
                 return super().read1(size)
 
         with tempfile.TemporaryDirectory() as folder:
-            page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+            page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
             app = AppTest.from_file(str(page), default_timeout=10)
             app.session_state["products"] = [product("image_i2d.fits")]
             app.session_state["products_key"] = "123"

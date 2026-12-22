@@ -48,7 +48,7 @@ class SirilGuiTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 1)
             app.button[0].click().run()
             self.assertEqual(launch.call_count, 2)
-            app.switch_page("ui/pages/recherche.py").run()
+            app.switch_page("ui/pages/recherche_mast.py").run()
             app.switch_page("ui/pages/traitement_siril.py").run()
             self.assertFalse(app.exception)
             self.assertEqual(launch.call_count, 3)

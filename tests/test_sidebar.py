@@ -19,7 +19,7 @@ class SidebarTests(unittest.TestCase):
             ["MAST Siril"],
         )
 
-        search_page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        search_page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         search_result = AppTest.from_file(str(search_page)).run()
         self.assertFalse(search_result.exception)
         self.assertEqual(len(search_result.image), 1)

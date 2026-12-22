@@ -92,7 +92,7 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_text()), saved)
 
                 for page, label in [
-                    ("ui/pages/recherche.py", "Dossier de téléchargement"),
+                    ("ui/pages/recherche_mast.py", "Dossier de téléchargement"),
                     ("ui/pages/mosaiques.py", "Dossier contenant les images"),
                     ("ui/pages/palettes_jwst.py", "Dossier des mosaïques"),
                 ]:
@@ -116,7 +116,7 @@ class ConfigurationTests(unittest.TestCase):
             }), encoding="utf-8")
             with patch("core.siril.CONFIG_PATH", path):
                 for page in (
-                    "recherche.py",
+                    "recherche_mast.py",
                     "mosaiques.py",
                     "palettes_jwst.py",
                 ):

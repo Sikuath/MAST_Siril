@@ -33,7 +33,7 @@ configuration_page = st.Page(
 )
 pages = [
     st.Page(
-        "ui/pages/recherche.py",
+        "ui/pages/recherche_mast.py",
         title=f"![MAST Siril]({logo_data_uri}) Recherche MAST",
         icon="",
         default=True,

@@ -83,7 +83,7 @@ class SkyBackgroundTests(unittest.TestCase):
             project_dss_background(output.getvalue(), coverage_wcs(center, (-1, -1, 1, 1)))
 
     def test_optional_background_and_failure_keep_chart_available(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [{
             "obsid": "1", "filters": "F090W", "s_region": "POLYGON 0 0 0.01 0 0.01 0.01 0 0.01",

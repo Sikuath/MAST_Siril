@@ -36,7 +36,7 @@ def observation_callback_test_app():
 
     import streamlit as st
 
-    from ui.pages.recherche import save_observation_selections
+    from ui.pages.recherche_mast import save_observation_selections
 
     state = {
         "observations": [{"obsid": "1"}, {"obsid": "2"}],
@@ -77,7 +77,7 @@ class CoverageTests(unittest.TestCase):
         self.assertTrue(all("Cible" not in row and "Mission" not in row for row in rows))
 
     def test_loading_products_keeps_only_the_observation_preview(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             {
@@ -293,7 +293,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(matching_candidate_ids(base, [too_far, other], "1", selected), {"5"})
 
     def test_candidate_checkbox_groups_matching_footprints_and_preserves_existing(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         observations = [
             observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
@@ -404,7 +404,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(set(app.session_state["mosaic_last_selected_candidate_ids"]), {"4", "6", "10"})
 
     def test_only_latest_candidate_group_is_highlighted(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation(str(index + offset), filters, region)
@@ -492,7 +492,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(app.session_state["coverage_reference"], "1")
 
     def test_group_uncheck_preserves_observations_selected_outside_candidate_panel(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
@@ -531,7 +531,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(app.session_state["mosaic_rejected_candidate_ids"], ["6"])
 
     def test_candidate_panel_lists_search_results_without_selecting_them(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
@@ -552,7 +552,7 @@ class CoverageTests(unittest.TestCase):
         self.assertTrue(any("Aucune observation candidate" in item.value for item in app.info))
 
     def test_candidate_checkbox_rejects_selection_without_two_other_filters(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
@@ -597,7 +597,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(proposals["Télécharger"].tolist(), [False, False])
 
     def test_select_all_candidates_and_reset_preserve_other_observations(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
@@ -644,7 +644,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(app.session_state["mosaic_extension_ids"], [])
 
     def test_candidate_checkbox_rejects_two_candidates_with_the_same_other_filter(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         reference = "POLYGON 0 0 1 0 1 1 0 1"
         extension = "POLYGON 0.5 0 1.5 0 1.5 1 0.5 1"
@@ -681,7 +681,7 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(proposals["Télécharger"].any())
 
     def test_unevaluable_candidates_can_be_added_and_their_products_loaded(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation("0", "F090W", ""),
@@ -731,7 +731,7 @@ class CoverageTests(unittest.TestCase):
         self.assertTrue(any("Observation 0" in warning.value for warning in app.warning))
 
     def test_search_page_displays_incomplete_coverage_before_loading_products(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
@@ -753,7 +753,7 @@ class CoverageTests(unittest.TestCase):
     def test_clicking_candidate_adds_three_filters_and_invalidates_products(self):
         import streamlit as st
 
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
         extension = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
@@ -797,7 +797,7 @@ class CoverageTests(unittest.TestCase):
     def test_clicking_incomplete_group_leaves_selection_unchanged(self):
         import streamlit as st
 
-        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
         reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
         extension = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
