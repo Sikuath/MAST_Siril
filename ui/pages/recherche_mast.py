@@ -87,6 +87,9 @@ def save_observation_selections(generation):
 def run_mast_search(job):
     cancellation = job["cancellation"]
 
+    def update_progress(percent):
+        job["mast_progress"] = percent
+
     def update_counts(page):
         counts = Counter(job["counts"])
         for obs in page:
@@ -106,6 +109,7 @@ def run_mast_search(job):
             job["radius"],
             cancellation=cancellation,
             page_callback=update_counts,
+            progress_callback=update_progress,
         )
         cancellation.check()
         observations = [
@@ -134,6 +138,22 @@ def render_mast_search_status():
         return
 
     if job["status"] == "running":
+        if job["cancellation"].cancelled:
+            st.info("Annulation de la recherche MAST en cours…")
+            return
+
+        percent = job.get("mast_progress")
+        if percent is not None:
+            st.progress(
+                int(percent),
+                text=f"Traitement MAST : {percent:.1f} %",
+            )
+        else:
+            st.info("MAST prépare les résultats de la recherche…")
+            st.html(
+                '<progress aria-label="Traitement MAST en cours" '
+                'style="width: 100%"></progress>'
+            )
         st.caption(
             "Observations d'images de niveau 2 ou 3 reçues par télescope. "
             "MAST les transmet par pages, après son calcul initial."
@@ -148,13 +168,10 @@ def render_mast_search_status():
             width=400,
             height=150,
         )
-        if job["cancellation"].cancelled:
-            st.info("Annulation de la recherche MAST en cours…")
-        else:
-            st.info("Recherche de la cible et des observations MAST. Patientez, la recherche peut prendre plusieurs minutes.")
-            if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
-                job["cancellation"].cancel()
-                st.info("Annulation demandée à MAST…")
+        st.info("Recherche de la cible et des observations MAST. Patientez, la recherche peut prendre plusieurs minutes.")
+        if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
+            job["cancellation"].cancel()
+            st.rerun(scope="fragment")
         return
 
     st.session_state.pop("mast_search_job", None)
@@ -411,6 +428,7 @@ def render():
             "cancellation": MastRequestCancellation(),
             "counts": {},
             "download_root": download_root,
+            "mast_progress": None,
             "mission": mission,
             "radius": radius,
             "status": "running",
@@ -521,8 +539,12 @@ def render():
                 loaded = []
                 size_notices = []
                 try:
-                    with st.spinner("Récupération des produits MAST…"):
-                        for obsid in selected_ids:
+                    for index, obsid in enumerate(selected_ids, start=1):
+                        with st.spinner(
+                            f"Récupération des produits MAST : observation "
+                            f"{index}/{len(selected_ids)} ({obsid})…",
+                            show_time=True,
+                        ):
                             obs = id_to_obs[obsid]
                             roman_primary = roman_primary_product(obs)
                             if roman_primary and not product_size(roman_primary):
@@ -535,9 +557,12 @@ def render():
                                         "Taille indisponible pour "
                                         f"{roman_primary['productFilename']} : {exc}"
                                     )
-                            products_for_observation = (
-                                [roman_primary] if roman_primary else get_products(obsid)
-                            )
+                            try:
+                                products_for_observation = (
+                                    [roman_primary] if roman_primary else get_products(obsid)
+                                )
+                            except RuntimeError as exc:
+                                raise RuntimeError(f"Observation {obsid} : {exc}") from exc
                             for product in products_for_observation:
                                 image_product = prepare_science_image_product(
                                     product,

@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import Future
 from pathlib import Path
 
 from core.dictionary import (
@@ -106,8 +107,6 @@ class DownloadCancellation:
 class MastRequestCancellation:
     def __init__(self):
         self._event = threading.Event()
-        self._lock = threading.Lock()
-        self._response = None
 
     @property
     def cancelled(self):
@@ -115,10 +114,6 @@ class MastRequestCancellation:
 
     def cancel(self):
         self._event.set()
-        with self._lock:
-            response = self._response
-        if response is not None:
-            response.close()
 
     def check(self):
         if self.cancelled:
@@ -127,19 +122,6 @@ class MastRequestCancellation:
     def wait(self, seconds):
         if self._event.wait(seconds):
             raise MastRequestCancelled("Recherche MAST annulée.")
-
-    def attach_response(self, response):
-        with self._lock:
-            if self.cancelled:
-                response.close()
-                raise MastRequestCancelled("Recherche MAST annulée.")
-            self._response = response
-
-    def detach_response(self, response):
-        with self._lock:
-            if self._response is response:
-                self._response = None
-
 
 def _mast_request_page(payload, timeout, cancellation):
     request = urllib.request.Request(
@@ -154,16 +136,16 @@ def _mast_request_page(payload, timeout, cancellation):
         },
         method="POST",
     )
-    response = None
     try:
         if cancellation:
             cancellation.check()
-        response = urllib.request.urlopen(request, timeout=timeout)
-        if cancellation:
-            cancellation.attach_response(response)
-        with response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            if cancellation:
+                cancellation.check()
             body = response.read()
             content_type = response.headers.get("Content-Type", "").lower()
+        if cancellation:
+            cancellation.check()
         if "xml" in content_type or body.lstrip().startswith(b"<?xml"):
             root = ET.fromstring(body)
             resolved = []
@@ -186,9 +168,14 @@ def _mast_request_page(payload, timeout, cancellation):
         raise RuntimeError(
             f"MAST a répondu HTTP {exc.code}: {detail or exc.reason}"
         ) from exc
+    except TimeoutError as exc:
+        if cancellation and cancellation.cancelled:
+            raise MastRequestCancelled("Recherche MAST annulée.") from exc
+        raise RuntimeError(
+            f"MAST ne répond pas après {timeout:g} secondes. Veuillez réessayer."
+        ) from exc
     except (
         urllib.error.URLError,
-        TimeoutError,
         OSError,
         EOFError,
         http.client.HTTPException,
@@ -199,14 +186,39 @@ def _mast_request_page(payload, timeout, cancellation):
         if cancellation and cancellation.cancelled:
             raise MastRequestCancelled("Recherche MAST annulée.") from exc
         raise RuntimeError(f"Impossible de contacter MAST : {exc}") from exc
-    finally:
-        if cancellation and response is not None:
-            cancellation.detach_response(response)
-
     return result
 
 
-def mast_request(service, params, cancellation=None, page_callback=None):
+def _cancellable_mast_request_page(payload, timeout, cancellation):
+    if cancellation is None:
+        return _mast_request_page(payload, timeout, None)
+
+    cancellation.check()
+    future = Future()
+
+    def request_page():
+        try:
+            future.set_result(_mast_request_page(payload, timeout, cancellation))
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    # urllib peut rester bloqué avant de fournir une réponse à fermer.
+    threading.Thread(target=request_page, daemon=True).start()
+    while not future.done():
+        cancellation.wait(0.1)
+    cancellation.check()
+    return future.result()
+
+
+def mast_request(
+    service,
+    params,
+    cancellation=None,
+    page_callback=None,
+    progress_callback=None,
+    request_timeout=500,
+    total_timeout=600,
+):
     payload = {
         "service": service,
         "params": params,
@@ -214,7 +226,9 @@ def mast_request(service, params, cancellation=None, page_callback=None):
         "pagesize": 2000,
         "page": 1,
     }
-    deadline = time.monotonic() + 600
+    if progress_callback:
+        payload["timeout"] = 2
+    deadline = time.monotonic() + total_timeout
     records = []
     total_pages = None
     total_rows = None
@@ -224,8 +238,12 @@ def mast_request(service, params, cancellation=None, page_callback=None):
             cancellation.check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError("La recherche MAST a dépassé le délai de 10 minutes.")
-        result = _mast_request_page(payload, min(500, remaining), cancellation)
+            raise RuntimeError(
+                f"La recherche MAST a dépassé le délai de {total_timeout} secondes."
+            )
+        result = _cancellable_mast_request_page(
+            payload, min(request_timeout, remaining), cancellation
+        )
         if isinstance(result, list):
             if payload["page"] != 1:
                 raise RuntimeError("Pagination MAST inattendue.")
@@ -239,9 +257,22 @@ def mast_request(service, params, cancellation=None, page_callback=None):
         if status == "ERROR":
             raise RuntimeError(result.get("msg") or "Erreur retournée par MAST.")
         if status == "EXECUTING":
+            percent_complete = result.get("percent complete")
+
+            if progress_callback and percent_complete is not None:
+                try:
+                    percent = float(percent_complete)
+                    if 0 <= percent <= 100:
+                        progress_callback(percent)
+                except (TypeError, ValueError):
+                    pass
+            
             remaining = deadline - time.monotonic()
+
             if remaining <= 0:
-                raise RuntimeError("La recherche MAST a dépassé le délai de 10 minutes.")
+                raise RuntimeError(
+                    f"La recherche MAST a dépassé le délai de {total_timeout} secondes."
+                )
             if cancellation:
                 cancellation.wait(min(1, remaining))
             else:
@@ -325,30 +356,43 @@ def resolve_target_or_coordinates(target, cancellation=None):
     return ra, dec, target
 
 
-def search_observations(ra, dec, radius, cancellation=None, page_callback=None):
+def search_observations(
+    ra,
+    dec,
+    radius,
+    cancellation=None,
+    page_callback=None,
+    progress_callback=None,
+):
+    filters = [
+        {
+            "paramName": "dataproduct_type",
+            "values": ["image"],
+        },
+        {
+            "paramName": "calib_level",
+            "values": [2, 3],
+        },
+    ]
+
     return mast_request(
         "Mast.Caom.Filtered.Position",
         {
             "columns": "*",
-            "filters": [
-                {
-                    "paramName": "dataproduct_type",
-                    "values": ["IMAGE"],
-                },
-                {
-                    "paramName": "calib_level",
-                    "values": [2, 3],
-                },
-            ],
+            "filters": filters,
             "position": f"{ra}, {dec}, {radius}",
         },
         cancellation=cancellation,
         page_callback=page_callback,
+        progress_callback=progress_callback,
     )
 
 
 def get_products(obsid):
-    return mast_request("Mast.Caom.Products", {"obsid": obsid})
+    return mast_request(
+        "Mast.Caom.Products", {"obsid": obsid},
+        request_timeout=30, total_timeout=120,
+    )
 
 
 def is_science_image_observation(obs):
