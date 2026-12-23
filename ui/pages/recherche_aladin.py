@@ -59,10 +59,10 @@ def render():
     if not selected:
         return
 
-    st.subheader(f"Carte céleste : {selected['canonical']}")
+    st.subheader(f"Cible : {selected['canonical']}")
     st.caption(
         "Déplacez ou zoomez la carte : le cercle jaune indique le centre et le rayon "
-        "qui seront transmis à MAST. Le rayon correspond à la moitié du plus petit côté du champ."
+        "qui seront transmis à MAST."
     )
     view = aladin_viewer(
         ra=selected["ra"],

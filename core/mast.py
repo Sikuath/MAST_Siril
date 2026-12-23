@@ -391,7 +391,7 @@ def search_observations(
 def get_products(obsid):
     return mast_request(
         "Mast.Caom.Products", {"obsid": obsid},
-        request_timeout=30, total_timeout=120,
+        request_timeout=60, total_timeout=120,
     )
 
 
