@@ -540,7 +540,7 @@ def render():
                 "Les observations ou la zone de référence ont changé. "
                 "Rechargez leurs produits avant le téléchargement."
             )
-        if st.button("📦 Charger les produits FITS / ASDF des observations cochées"):
+        if st.button("📦 Charger les produits des observations cochées"):
             if not selected_ids:
                 st.warning("Cochez au moins une observation.")
             else:
@@ -570,8 +570,8 @@ def render():
                 status = st.empty()
                 for index, obsid in enumerate(selected_ids, start=1):
                     status.info(
-                        f"Récupération des produits MAST : observation "
-                        f"{index}/{len(selected_ids)} ({obsid})…"
+                        f"Récupération des produits MAST : observation {obsid} en cours de récupération : "
+                        f"{index}/{len(selected_ids)}"
                     )
                     cached_products = get_cached_products(cache, obsid) if cache is not None else None
                     if cached_products is not None:
@@ -662,7 +662,7 @@ def render():
                 status.empty()
                 if errors:
                     st.warning(
-                        f"{len(errors)} observation(s) n'ont pas pu être récupérées."
+                        f"{len(errors)} observation(s) n'ont pas pu être récupérée(s)."
                     )
                     with st.expander("Détail des erreurs"):
                         for error in errors:
@@ -685,7 +685,7 @@ def render():
     products = st.session_state.get("products", [])
     selected_indices = []
     if products:
-        st.subheader("Images scientifiques FITS / ASDF disponibles")
+        st.subheader("Images scientifiques disponibles")
         st.caption(
             "Seuls les produits adaptés à l’imagerie "
             "astronomique "
@@ -709,13 +709,10 @@ def render():
             "Télécharger": bool(product.get("_auto_selected")),
             "Produit": product.get("productSubGroupDescription", ""),
             "Observation": product.get("_obsid", ""),
-            "Programme / obs. / visite / groupe": " / ".join(
-                (exposure_identifiers(product.get("productFilename")) or {}).values()
-            ),
+            "Filtres utilisés": product.get("_filters") or "Non renseignés",
             "Préférence fichier": product_preference_score(product),
             "Nom": product.get("productFilename", ""),
-            "Mission": product.get("_mission", ""),
-            "Filtres utilisés": product.get("_filters") or "Non renseignés",            
+            "Mission": product.get("_mission", ""),                        
             "Type": product.get("productType", ""),
             "Score qualité": product_quality_score(product),            
             "Taille (Mo)": round(product_size(product) / 1_000_000, 2),
