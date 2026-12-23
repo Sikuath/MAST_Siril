@@ -149,7 +149,7 @@ def render_mast_search_status():
                 text=f"Traitement MAST : {percent:.1f} %",
             )
         else:
-            st.info("MAST prépare les résultats de la recherche…")
+            st.info("MAST prépare les résultats de la recherche.")
             st.html(
                 '<progress aria-label="Traitement MAST en cours" '
                 'style="width: 100%"></progress>'
@@ -614,14 +614,11 @@ def render():
     if products:
         st.subheader("Images scientifiques FITS / ASDF disponibles")
         st.caption(
-            "Seuls les produits SCIENCE FITS ou Roman ASDF adaptés à l’imagerie "
+            "Seuls les produits adaptés à l’imagerie "
             "astronomique "
             "sont affichés. Le score qualité les classe pour la photo et les "
-            "mosaïques ; la préférence fichier indique les types privilégiés "
-            "par mission. Les expositions individuelles JWST _i2d.fits publiques "
-            "associées par MAST aux observations cochées et recoupant la référence "
-            "sont présélectionnées, pas les images combinées. "
-            "Vérifiez et ajustez la sélection avant téléchargement ; les empreintes "
+            "mosaïques."
+            "Vérifiez et ajustez la sélection avant téléchargement. Les empreintes "
             "MAST ne garantissent pas la couverture réelle des fichiers."
         )
         if any(str(product.get("productFilename") or "").lower().endswith(".asdf")

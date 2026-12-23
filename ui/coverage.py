@@ -279,7 +279,7 @@ def render_observation_coverage(observations, candidates=()):
     except (ValueError, GEOSException) as exc:
         suggestion_error = exc
         suggestions, candidate_errors = [], {}
-        st.warning(f"Recherche des candidates impossible : {exc}")
+        st.warning(f"Recherche des candidats impossible : {exc}")
     chart_column, suggestions_column = st.columns([3, 2], gap="large")
     with chart_column:
         show_background = st.checkbox(
@@ -311,8 +311,8 @@ def render_observation_coverage(observations, candidates=()):
             except (OSError, RuntimeError, ValueError) as exc:
                 st.warning(f"Fond de ciel DSS indisponible : {exc}")
         st.caption(
-            "Cliquez sur une case de la grille pour sélectionner les trois "
-            "candidates compatibles les plus proches. La coche indique la dernière "
+            "Cliquez sur une case de la grille pour sélectionner trois "
+            "candidats compatibles. La coche indique la dernière "
             "position sélectionnée."
         )
         revision = st.session_state.get("coverage_click_revision", 0)
@@ -400,23 +400,23 @@ def render_observation_coverage(observations, candidates=()):
             st.warning(click_error)
     with suggestions_column:
         panel = st.expander(
-            "🔎 Observations candidates", key="mosaic_candidates", on_change="rerun"
+            "🔎 Candidats probales", key="mosaic_candidates", on_change="rerun"
         )
         if panel.open:
             with panel:
                 st.caption(
-                    "Observations candidates du même groupe (filtres, mission, "
+                    "Observations du même groupe (filtres, mission, "
                     "instrument et cible), classées par gain estimé. La colonne "
                     "Télécharger reste synchronisée avec le tableau principal. "
-                    "Cocher une candidate sélectionne aussi deux candidates de "
+                    "Cocher un candidat sélectionne aussi deux candidats de "
                     "filtres différents déjà sélectionnés, avec un recouvrement "
-                    "d'au moins 90 % dans les deux sens. Si deux candidates "
-                    "compatibles manquent, la sélection est refusée. Décocher une "
-                    "candidate barre les candidates retirées avec elle ; elles restent "
-                    "visibles et peuvent être recochées. Le dernier groupe sélectionné "
-                    "apparaît en gris. La réinitialisation décoche les candidates et "
+                    "d'au moins 90 % dans les deux sens. Si deux candidats "
+                    "compatibles manquent, la sélection est refusée. Décocher un "
+                    "candidat barre ceux qui sont retirés avec lui ; ils restent "
+                    "visibles et peuvent être recochés. Le dernier groupe sélectionné "
+                    "apparaît en gris. La réinitialisation décoche les candidats et "
                     "efface leurs marques. La sélection globale coche toutes les "
-                    "candidates du tableau, même sans groupe de trois filtres."
+                    "candidats du tableau, même sans groupe de trois filtres."
                 )
                 if suggestion_error is not None:
                     st.error(f"Recherche des candidats impossible : {suggestion_error}")
