@@ -384,7 +384,7 @@ def render():
             ),
         )
         col3, col4 = st.columns(2)
-        radius = col3.number_input(
+        radius = col1.number_input(
             "Rayon de recherche (degrés)",
             min_value=0.001,
             max_value=10.0,
@@ -393,7 +393,7 @@ def render():
             format="%.6f",
             width=260,
         )
-        download_root = col4.text_input(
+        download_root = col2.text_input(
             "Dossier de téléchargement",
             value=default_directory,
         )
