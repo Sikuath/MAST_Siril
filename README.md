@@ -196,6 +196,12 @@ Dans **Recherche MAST** :
    niveau 3 ne le sont pas. Les empreintes MAST sont celles des observations,
    pas celles de chaque fichier : elles ne garantissent pas la couverture réelle
    des FITS téléchargés.
+   Les listes de produits récupérées sont enregistrées au fur et à mesure dans
+   `.cache/` à la racine du projet et réutilisées pendant 30 jours pour la même cible, le
+   même rayon et la même mission, même si les observations cochées changent.
+   Après une interruption, relancez la recherche et le chargement des produits :
+   seules les observations absentes du cache sont redemandées à MAST. Ce cache
+   contient des métadonnées, pas les fichiers téléchargés.
 4. Vérifiez les images scientifiques
    sélectionnées, leur nombre par filtre et leur taille, ajustez-les si besoin,
    puis téléchargez-les. Les images Roman `_cal.asdf` et `_coadd.asdf` sont

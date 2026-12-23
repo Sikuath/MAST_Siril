@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 ENV/
+.cache/
 
 # Streamlit secrets and local configuration
 .streamlit/secrets.toml

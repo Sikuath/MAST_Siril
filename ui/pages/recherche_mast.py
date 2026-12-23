@@ -42,6 +42,12 @@ from core.mast import (
     resize_preview_image,
     search_observations,
 )
+from core.mast_cache import (
+    cache_statistics,
+    get_cached_products,
+    load_products_cache,
+    store_observation_products,
+)
 from core.product_selection import select_jwst_products
 from core.siril import get_data_directory
 from telescope.JWST.download_JWST import exposure_identifiers
@@ -180,6 +186,8 @@ def render_mast_search_status():
         st.session_state["observations"] = observations
         st.session_state["canonical"] = job["result"]["canonical"]
         st.session_state["target"] = job["target"]
+        st.session_state["mast_search_radius"] = job["radius"]
+        st.session_state["mast_search_mission"] = job["mission"]
         st.session_state["download_root"] = job["download_root"]
         st.session_state["products"] = []
         st.session_state["selected_observation_ids"] = []
@@ -536,75 +544,140 @@ def render():
             if not selected_ids:
                 st.warning("Cochez au moins une observation.")
             else:
+                target = st.session_state.get("canonical") or st.session_state.get("target")
+                cache_context = None
+                cache = None
+                if target:
+                    cache_context = {
+                        "target": str(target).strip().upper(),
+                        "radius": float(st.session_state.get("mast_search_radius", radius)),
+                        "mission": st.session_state.get("mast_search_mission", mission),
+                    }
+                    try:
+                        cache = load_products_cache(cache_context)
+                    except (OSError, ValueError) as exc:
+                        st.warning(f"Cache MAST indisponible : {exc}")
+                    if cache is not None:
+                        stats = cache_statistics(cache, selected_ids)
+                        st.info(
+                            f"Cache MAST : {stats['cached']} observation(s) déjà traitée(s), "
+                            f"{stats['remaining']} à récupérer."
+                        )
                 loaded = []
                 size_notices = []
-                try:
-                    for index, obsid in enumerate(selected_ids, start=1):
-                        with st.spinner(
-                            f"Récupération des produits MAST : observation "
-                            f"{index}/{len(selected_ids)} ({obsid})…",
-                            show_time=True,
-                        ):
-                            obs = id_to_obs[obsid]
-                            roman_primary = roman_primary_product(obs)
-                            if roman_primary and not product_size(roman_primary):
-                                try:
-                                    roman_primary["size"] = cached_remote_product_size(
-                                        roman_primary["dataURI"]
-                                    )
-                                except (OSError, RuntimeError) as exc:
-                                    size_notices.append(
-                                        "Taille indisponible pour "
-                                        f"{roman_primary['productFilename']} : {exc}"
-                                    )
+                errors = []
+                progress = st.progress(0)
+                status = st.empty()
+                for index, obsid in enumerate(selected_ids, start=1):
+                    status.info(
+                        f"Récupération des produits MAST : observation "
+                        f"{index}/{len(selected_ids)} ({obsid})…"
+                    )
+                    cached_products = get_cached_products(cache, obsid) if cache is not None else None
+                    if cached_products is not None:
+                        loaded.extend(dict(product) for product in cached_products)
+                        progress.progress(index / len(selected_ids))
+                        continue
+
+                    obs = id_to_obs.get(obsid)
+                    if obs is None:
+                        errors.append(f"Observation {obsid} : métadonnées introuvables.")
+                        progress.progress(index / len(selected_ids))
+                        continue
+
+                    observation_products = []
+                    size_unavailable = False
+                    try:
+                        roman_primary = roman_primary_product(obs)
+                        if roman_primary and not product_size(roman_primary):
                             try:
-                                products_for_observation = (
-                                    [roman_primary] if roman_primary else get_products(obsid)
+                                roman_primary["size"] = cached_remote_product_size(
+                                    roman_primary["dataURI"]
                                 )
-                            except RuntimeError as exc:
-                                raise RuntimeError(f"Observation {obsid} : {exc}") from exc
-                            for product in products_for_observation:
-                                image_product = prepare_science_image_product(
-                                    product,
-                                    obs,
+                            except (OSError, RuntimeError) as exc:
+                                size_unavailable = True
+                                size_notices.append(
+                                    "Taille indisponible pour "
+                                    f"{roman_primary['productFilename']} : {exc}"
                                 )
-                                if image_product is not None:
-                                    loaded.append({
-                                        **image_product,
-                                        "_obsid": obsid,
-                                        "_mission": obs.get("obs_collection", "MAST"),
-                                        "_filters": obs.get("filters", ""),
-                                    })
-                    loaded.sort(
-                        key=lambda product: (
-                            product_quality_score(product),
-                            product_preference_score(product),
-                        ),
-                        reverse=True,
-                    )
-                    automatic, notices = select_jwst_products(
-                        loaded,
-                        selected_observations,
-                        coverage_reference,
-                        extension_ids=st.session_state.get("mosaic_extension_ids", []),
-                    )
-                    notices.extend(size_notices)
-                    for index, product in enumerate(loaded):
-                        product["_auto_selected"] = index in automatic
-                    st.session_state["products"] = loaded
-                    st.session_state["products_key"] = ",".join(selected_ids)
-                    st.session_state["products_selection_context"] = products_context
-                    st.session_state["product_selection_notices"] = notices
-                    st.session_state["products_revision"] = (
-                        st.session_state.get("products_revision", 0) + 1
-                    )
-                    if not loaded:
-                        st.warning(
-                            "Aucune image scientifique compatible trouvée parmi les "
-                            "produits des observations sélectionnées."
+                        products_for_observation = (
+                            [roman_primary] if roman_primary else get_products(obsid)
                         )
-                except RuntimeError as exc:
-                    st.error(f"Erreur de récupération des produits : {exc}")
+                        for product in products_for_observation:
+                            image_product = prepare_science_image_product(product, obs)
+                            if image_product is not None:
+                                observation_products.append({
+                                    **image_product,
+                                    "_obsid": obsid,
+                                    "_mission": obs.get("obs_collection", "MAST"),
+                                    "_filters": obs.get("filters", ""),
+                                })
+                    except RuntimeError as exc:
+                        errors.append(f"Observation {obsid} : {exc}")
+                    else:
+                        loaded.extend(observation_products)
+                        if cache is not None and not size_unavailable:
+                            try:
+                                store_observation_products(
+                                    cache_context, cache, obsid, observation_products
+                                )
+                            except (OSError, TypeError, ValueError) as exc:
+                                size_notices.append(
+                                    f"Cache MAST : observation {obsid} non enregistrée : {exc}"
+                                )
+                    progress.progress(index / len(selected_ids))
+
+                loaded.sort(
+                    key=lambda product: (
+                        product_quality_score(product),
+                        product_preference_score(product),
+                    ),
+                    reverse=True,
+                )
+
+                automatic, notices = select_jwst_products(
+                    loaded,
+                    selected_observations,
+                    coverage_reference,
+                    extension_ids=st.session_state.get(
+                        "mosaic_extension_ids", []
+                    ),
+                )
+
+                notices.extend(size_notices)
+
+                for index, product in enumerate(loaded):
+                    product["_auto_selected"] = index in automatic
+
+                st.session_state["products"] = loaded
+                st.session_state["products_key"] = ",".join(selected_ids)
+                st.session_state["products_selection_context"] = products_context
+                st.session_state["product_selection_notices"] = notices
+
+                st.session_state["products_revision"] = (
+                    st.session_state.get("products_revision", 0) + 1
+                )
+
+                progress.empty()
+                status.empty()
+                if errors:
+                    st.warning(
+                        f"{len(errors)} observation(s) n'ont pas pu être récupérées."
+                    )
+                    with st.expander("Détail des erreurs"):
+                        for error in errors:
+                            st.write(f"• {error}")
+                if loaded:
+                    st.success(
+                        f"{len(loaded)} produit(s) chargé(s). "
+                        f"{len(selected_ids) - len(errors)}/{len(selected_ids)} "
+                        f"observations traitées."
+                    )
+                elif not errors:
+                    st.warning(
+                        "Aucune image scientifique compatible trouvée parmi les "
+                        "produits des observations sélectionnées."
+                    )
 
     for notice in st.session_state.get("product_selection_notices", []):
         st.warning(notice)
