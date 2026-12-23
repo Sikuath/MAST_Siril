@@ -1,8 +1,7 @@
 # Mosaïques
 
-Cette page décrit le flux de création des mosaïques dans MAST Siril. Pour les
-critères propres à une mission, consultez les pages
-[JWST](./JWST.md), [HST](./HST.md) et [Roman](./ROMAN.md).
+Cette page décrit la troisème étape du workfow et le flux de création 
+des mosaïques dans MAST Siril.
 
 ## Préparer les images
 
@@ -74,4 +73,4 @@ ne sont pas raccordés pour Roman.
 Les sorties sont des produits de traitement à vérifier. Les empreintes des
 observations MAST ne garantissent pas la couverture exacte des fichiers
 scientifiques téléchargés. Pour plus de détails, consultez le
-[guide principal](../README.md#mosaiques).
+[guide principal](https://github.com/Sikuath/MAST_Siril/blob/main/README.md).

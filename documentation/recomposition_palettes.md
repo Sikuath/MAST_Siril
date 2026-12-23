@@ -1,6 +1,7 @@
 # Recomposition et palettes
 
-La page **Recomposition et palettes** transforme trois mosaïques alignées en
+La page **Recomposition et palettes** est la dernière étaoe du workflow.
+Elle transforme trois mosaïques alignées en
 une image couleur en fausses couleurs. Le traitement sert à la visualisation :
 il ne constitue pas une calibration photométrique.
 
@@ -56,6 +57,8 @@ sans mélange, écrêtage ni étirement. Elle conserve ses propres zones valides
 son unité FITS si elle est renseignée ; les coefficients de palette ne lui
 s’appliquent pas et elle n’est pas appliquée aux couleurs.
 
+L'application permet de créer une couche de luminance.
+
 ## Palettes personnelles
 
 Pour réutiliser un mélange, donnez-lui un nom dans **Enregistrer une palette
@@ -66,5 +69,9 @@ palettes personnelles peuvent être renommées ou supprimées dans **Configurati
 la suppression nécessite une confirmation. Les palettes prédéfinies ne sont
 pas modifiables.
 
-Pour plus de détails sur les fonctions décrites dans le guide global, consultez
-[Recomposition et palettes dans le README](../README.md#recomposition-et-palettes).
+Pour plus de détails, consultez le
+[guide principal](https://github.com/Sikuath/MAST_Siril/blob/main/README.md).
+
+Après cette étape il suffit d'ouvrir Siri et lancer une recomposition avec les 3 fichiers couleurs R V B,
+et, éventuellement de luminance.
+Voir un [guide Siril](https://siril.org/fr/tutorials/rgb_composition/)

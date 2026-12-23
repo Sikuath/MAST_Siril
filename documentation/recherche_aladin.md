@@ -1,6 +1,7 @@
 # Recherche Aladin
 
-La page **Recherche Aladin** permet de choisir visuellement une région du ciel
+La page **Recherche Aladin** est la première étape du worflow.
+Elle permet de choisir visuellement une région du ciel
 avant de lancer une recherche d’observations dans MAST.
 
 ## Choisir une région
@@ -25,5 +26,5 @@ colored ; le relevé peut être modifié dans l’interface Aladin.
 
 Le choix visuel de la zone prépare les paramètres de recherche, mais ne
 sélectionne pas automatiquement les observations ni leurs produits. La
-recherche et la sélection se poursuivent dans
-[Recherche MAST](./recherche_mast.md).
+recherche et la sélection se poursuivent dans le 
+[Recherche MAST](https://github.com/Sikuath/MAST_Siril/blob/main/documentation/recherche_mast.md).

@@ -1,9 +1,10 @@
 # Recherche MAST
 
-La page **Recherche MAST** permet de trouver des observations, d’en comparer
+La page **Recherche MAST** est la deuxième étape du workflow.
+Elle permet de trouver des observations, d’en comparer
 les empreintes, de choisir leurs produits scientifiques et de les télécharger.
-Vous pouvez y accéder après avoir défini une zone dans
-[Recherche Aladin](./recherche_aladin.md), ou l’ouvrir directement.
+Vous pouvez y accéder après avoir défini une zone lors de l'étape précédente
+, ou l’ouvrir directement.
 
 ## Lancer une recherche
 
@@ -54,34 +55,7 @@ distincte.
 
 ## Charger et télécharger les produits
 
-Après avoir coché les observations, chargez leurs produits. Les listes de
-produits sont mises en cache à la racine du projet pendant 30 jours pour la
-même cible, le même rayon et la même mission. Le cache contient des
-métadonnées, pas les fichiers. Après une interruption, relancez la recherche
-et le chargement : seules les observations absentes du cache sont redemandées.
+Après avoir coché les observations, chargez leurs produits.
+Se référer à la documentation télescope pour cette partie
 
-Vérifiez les produits scientifiques proposés, leur nombre par filtre et leur
-taille, puis ajustez la sélection si nécessaire. Les expositions JWST
-individuelles `_i2d.fits` publiques de niveau 2 sont présélectionnées lorsqu’elles
-sont associées aux observations cochées et recoupent la référence ; les images
-combinées de niveau 3 ne le sont pas automatiquement. Les images Roman
-`_cal.asdf` et `_coadd.asdf` sont conservées et converties automatiquement en
-FITS dans le même dossier.
-
-Les produits sont classés par score de préférence, qui est une heuristique et
-non une mesure de qualité scientifique. Les empreintes MAST sont celles des
-observations, pas nécessairement celles des fichiers téléchargés. Lorsque le
-lien direct est disponible, seule l’image principale de chaque observation
-peut être proposée ; sa taille peut être inconnue avant le téléchargement.
-La taille annoncée et la signature du fichier sont vérifiées, mais son contenu
-scientifique n’est pas validé.
-
-Le téléchargement peut être parallèle (jusqu’à 100 fichiers simultanément).
-Le débit dépend de MAST et de votre connexion. **Arrêter le téléchargement**
-interrompt les transferts : les fichiers terminés restent disponibles et les
-fichiers partiels sont supprimés. Une absence de réponse de MAST pendant
-30 secondes est signalée comme une erreur.
-
-Les fichiers sont classés par défaut sous `cible/mission/observation` dans le
-dossier configuré. Un produit déjà présent et valide n’est pas téléchargé à
-nouveau. La suite du flux est décrite dans [Mosaïques](./mosaique.md).
+ La suite du flux est décrite dans [Mosaïques](https://github.com/Sikuath/MAST_Siril/blob/main/documentation/mosaique.md).
