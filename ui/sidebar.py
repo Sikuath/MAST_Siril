@@ -52,7 +52,7 @@ def render_sidebar(configuration_page=None):
             "[Portail MAST](https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html)"
         )
         st.markdown(
-            "[Documentation des scripts Siril](https://siril.readthedocs.io/en/latest/Scripts.html)"
+            "[Documentation Siril](https://siril.readthedocs.io/fr/stable/)"
         )
         st.markdown(
             "[Astrophotographie SIkuath](https://sikuath.github.io/Astrophotographie/)"
