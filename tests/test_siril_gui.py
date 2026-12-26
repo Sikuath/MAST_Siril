@@ -36,7 +36,7 @@ class SirilGuiTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "code 1"):
                 launch_siril_gui()
 
-    def test_navigation_launches_once_per_visit_and_can_retry(self):
+    def test_navigation_embeds_workflow_and_launches_once_per_session(self):
         root = Path(__file__).resolve().parents[1]
         with patch("core.siril.launch_siril_gui") as launch:
             app = AppTest.from_file(str(root / "app.py")).run()
@@ -44,23 +44,28 @@ class SirilGuiTests(unittest.TestCase):
             app.switch_page("ui/pages/traitement_siril.py").run()
             self.assertFalse(app.exception)
             self.assertEqual(launch.call_count, 1)
+            self.assertEqual(app.sidebar.title[0].value, "MAST Siril")
+            workflow = app.get("iframe")[0].proto.srcdoc
+            self.assertIn("Workflow astrophotographique", workflow)
+            self.assertIn("<details>", workflow)
+            self.assertIn(".workflow-table", workflow)
+            self.assertNotIn('href="./workflow.css"', workflow)
+            self.assertNotIn('@import url("../../ui/style.css")', workflow)
             app.run()
             self.assertEqual(launch.call_count, 1)
-            app.button[0].click().run()
-            self.assertEqual(launch.call_count, 2)
             app.switch_page("ui/pages/recherche_mast.py").run()
             app.switch_page("ui/pages/traitement_siril.py").run()
             self.assertFalse(app.exception)
-            self.assertEqual(launch.call_count, 3)
+            self.assertEqual(launch.call_count, 1)
+            self.assertIn("Workflow astrophotographique", app.get("iframe")[0].proto.srcdoc)
 
     def test_page_shows_launch_errors(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/traitement_siril.py"
         with patch("core.siril.launch_siril_gui", side_effect=RuntimeError("introuvable")):
             app = AppTest.from_file(str(page)).run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.image), 1)
-        self.assertEqual(app.title[0].value, "Ouverture de Siril")
         self.assertIn("introuvable", app.error[0].value)
+        self.assertIn("Workflow astrophotographique", app.get("iframe")[0].proto.srcdoc)
 
 
 if __name__ == "__main__":

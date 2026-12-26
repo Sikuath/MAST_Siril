@@ -6,28 +6,28 @@ from core.siril import launch_siril_gui
 
 
 def render():
-    logo_column, title_column = st.columns([1, 12], vertical_alignment="center")
-    logo_column.image(
-        Path(__file__).resolve().parents[2] / "assets" / "Siril.png",
-        width=50,
-    )
-    title_column.title("Ouverture de Siril")
-    st.caption("Siril s'ouvre sur l'ordinateur qui exécute l'application.")
-
-    retry = st.button("Ouvrir Siril à nouveau", type="primary")
-    if "siril_gui_launch_result" not in st.session_state or retry:
+    if not st.session_state.get("siril_gui_started", False):
         try:
             launch_siril_gui()
         except RuntimeError as exc:
-            st.session_state["siril_gui_launch_result"] = str(exc)
+            st.error(f"Impossible d'ouvrir Siril : {exc}")
         else:
-            st.session_state["siril_gui_launch_result"] = ""
+            st.session_state["siril_gui_started"] = True
 
-    error = st.session_state["siril_gui_launch_result"]
-    if error:
-        st.error(f"Impossible d'ouvrir Siril : {error}")
-    else:
-        st.success("Lancement de l'interface graphique de Siril demandé.")
+    root = Path(__file__).resolve().parents[2]
+    workflow_dir = root / "documentation" / "workflow"
+    workflow_html = (workflow_dir / "workflow.html").read_text(encoding="utf-8")
+    workflow_css = (workflow_dir / "workflow.css").read_text(encoding="utf-8")
+    theme_css = (root / "ui" / "style.css").read_text(encoding="utf-8")
+    stylesheet_link = '<link rel="stylesheet" href="./workflow.css">'
+    theme_import = '@import url("../../ui/style.css");'
+    if stylesheet_link not in workflow_html or theme_import not in workflow_css:
+        raise RuntimeError("Impossible de charger les styles du workflow.")
+    workflow_css = workflow_css.replace(theme_import, theme_css, 1)
+    workflow_html = workflow_html.replace(
+        stylesheet_link, f"<style>{workflow_css}</style>", 1
+    )
+    st.iframe(workflow_html, alt="Workflow de traitement astrophotographique")
 
 
 render()

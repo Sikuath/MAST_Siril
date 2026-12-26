@@ -436,12 +436,14 @@ sont importées une fois à l'ouverture des palettes ; le fichier d'origine est
 conservé. Un conflit de nom avec des coefficients différents est signalé sans
 écraser les données.
 
-### Ouverture de Siril
+### Traitement Siril/Gimp
 
-Cliquez sur **Ouverture de Siril** pour lancer son interface graphique. Elle
+Cliquez sur **Traitement Siril/Gimp** pour lancer l'interface graphique de Siril. Elle
 s'ouvre sur l'ordinateur qui exécute l'application, avec une session graphique
 disponible, pas sur un éventuel ordinateur distant utilisant le navigateur.
-Le bouton **Ouvrir Siril à nouveau** permet de relancer Siril ou de réessayer.
+Le workflow de traitement s'affiche dans l'application avec sa barre latérale.
+Siril est lancé une fois par session ; une erreur de lancement est signalée sur
+la page et une nouvelle tentative est effectuée au prochain rafraîchissement.
 
 ## Technologies
 

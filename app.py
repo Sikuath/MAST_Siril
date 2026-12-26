@@ -52,7 +52,7 @@ pages = {
         ),
         st.Page(
             "ui/pages/traitement_siril.py",
-            title=f"![Siril]({siril_icon_data_uri}) Ouverture de Siril",
+            title=f"![Siril]({siril_icon_data_uri}) Traitement Siril/Gimp",
             icon="",
         ),
         configuration_page,
