@@ -1,0 +1,415 @@
+/* ==========================================================
+   WORKFLOW — MAST_Siril
+   ========================================================== */
+
+/* Import du thème général de MAST_Siril */
+@import url("../../ui/style.css");
+
+
+/* ==========================================================
+   PAGE
+   ========================================================== */
+
+body {
+    min-height: 100vh;
+    margin: 0;
+    padding: 1px 1.5rem;
+    color: var(--text, #f4f7ff);
+    font-family: inherit;
+    box-sizing: border-box;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+
+/* ==========================================================
+   CONTENEUR PRINCIPAL
+   ========================================================== */
+
+.workflow-container {
+    width: 100%;
+    max-width: 1440px;
+    margin: 2rem auto;
+    padding: 2rem clamp(1.25rem, 4vw, 3.5rem) 2rem;
+
+    color: var(--text, #f4f7ff);
+    background: var(--panel, rgba(10, 17, 33, 0.82));
+
+    border: 1px solid var(--border, rgba(210, 225, 255, 0.18));
+    border-radius: 22px;
+
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(14px);
+}
+
+
+/* ==========================================================
+   EN-TÊTE
+   ========================================================== */
+
+.workflow-header {
+    margin-bottom: 1.5rem;
+}
+
+.workflow-label {
+    display: inline-block;
+    margin-bottom: 0.7rem;
+
+    color: var(--accent, #76a9ff);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+
+.workflow-header h1 {
+    margin: 0 0 0.6rem;
+
+    color: #ffffff;
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+}
+
+.workflow-header p {
+    max-width: 750px;
+    margin: 0;
+
+    color: var(--muted, #c3ccdd);
+    font-size: 0.92rem;
+    line-height: 1.6;
+}
+
+
+/* ==========================================================
+   INTRODUCTION
+   ========================================================== */
+
+.workflow-intro {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+
+    margin: 1.5rem 0 0.8rem;
+}
+
+.workflow-intro p {
+    margin: 0;
+    color: var(--muted, #c3ccdd);
+    font-size: 0.82rem;
+}
+
+.workflow-count {
+    display: inline-block;
+    padding: 0.3rem 0.7rem;
+
+    color: var(--accent, #76a9ff);
+    background: rgba(118, 169, 255, 0.10);
+
+    border: 1px solid rgba(118, 169, 255, 0.25);
+    border-radius: 20px;
+
+    font-size: 0.72rem;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+
+/* ==========================================================
+   TABLEAU
+   ========================================================== */
+
+.workflow-table-wrapper {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.workflow-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0 7px;
+
+    font-size: 0.9rem;
+}
+
+.workflow-table thead th {
+    padding: 0.8rem 1rem;
+
+    color: #a9c8ff;
+    font-size: 0.75rem;
+    font-weight: 650;
+    text-align: left;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+
+    border-bottom: 1px solid rgba(118, 169, 255, 0.3);
+}
+
+.workflow-table tbody tr {
+    background: rgba(255, 255, 255, 0.045);
+    transition: background-color 150ms ease;
+}
+
+.workflow-table tbody tr:hover {
+    background: rgba(118, 169, 255, 0.10);
+}
+
+.workflow-table td {
+    padding: 0.9rem 1rem;
+
+    color: var(--text, #f4f7ff);
+    vertical-align: top;
+
+    border-top: 1px solid rgba(210, 225, 255, 0.08);
+    border-bottom: 1px solid rgba(210, 225, 255, 0.08);
+}
+
+.workflow-table td:first-child {
+    width: 65px;
+
+    color: var(--accent, #76a9ff);
+    font-weight: 700;
+    text-align: center;
+
+    border-radius: 10px 0 0 10px;
+}
+
+.workflow-table td:last-child {
+    border-radius: 0 10px 10px 0;
+}
+
+.workflow-table .column-number {
+    width: 65px;
+}
+
+.workflow-table .step-number {
+    color: var(--accent, #76a9ff);
+}
+
+
+/* ==========================================================
+   ÉTAPES DÉPLIABLES
+   ========================================================== */
+
+.workflow-table details {
+    width: 100%;
+}
+
+.workflow-table summary {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+
+    color: #ffffff;
+    font-weight: 600;
+
+    cursor: pointer;
+    list-style: none;
+
+    transition: color 150ms ease;
+}
+
+.workflow-table summary::-webkit-details-marker {
+    display: none;
+}
+
+.workflow-table summary::marker {
+    content: "";
+}
+
+.workflow-table summary::before {
+    content: "＋";
+
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+
+    color: var(--accent, #76a9ff);
+    background: rgba(118, 169, 255, 0.12);
+
+    border: 1px solid rgba(118, 169, 255, 0.35);
+    border-radius: 6px;
+
+    font-size: 0.8rem;
+
+    transition: background-color 150ms ease;
+}
+
+.workflow-table details[open] summary::before {
+    content: "−";
+
+    color: #ffffff;
+    background: rgba(76, 131, 237, 0.4);
+}
+
+.workflow-table summary:hover {
+    color: #8db9ff;
+}
+
+
+/* ==========================================================
+   DÉTAIL DES ÉTAPES
+   ========================================================== */
+
+.workflow-detail {
+    margin: 0.9rem 0 0.2rem 1.8rem;
+    padding: 0.9rem 1rem;
+
+    color: var(--muted, #c3ccdd);
+    background: rgba(3, 10, 23, 0.72);
+
+    border-left: 2px solid var(--accent-strong, #4c83ed);
+    border-radius: 0 8px 8px 0;
+
+    font-size: 0.85rem;
+    line-height: 1.65;
+}
+
+.workflow-detail strong {
+    color: #ffffff;
+}
+
+.workflow-detail p {
+    margin: 0.5rem 0 0;
+}
+
+.workflow-detail ul {
+    margin: 0.5rem 0;
+    padding-left: 1.2rem;
+}
+
+.workflow-detail li {
+    margin-bottom: 0.3rem;
+}
+
+
+/* ==========================================================
+   LOGICIELS
+   ========================================================== */
+
+.workflow-software {
+    color: #a9c8ff !important;
+    font-size: 0.82rem;
+    white-space: nowrap;
+}
+
+
+/* ==========================================================
+   OBJECTIFS
+   ========================================================== */
+
+.workflow-objective {
+    color: var(--muted, #c3ccdd) !important;
+    font-size: 0.84rem;
+    line-height: 1.5;
+}
+
+
+/* ==========================================================
+   PIED DE PAGE
+   ========================================================== */
+
+.workflow-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+
+    color: var(--muted, #c3ccdd);
+    border-top: 1px solid rgba(210, 225, 255, 0.12);
+
+    font-size: 0.72rem;
+}
+
+.workflow-footer span:first-child {
+    color: var(--accent, #76a9ff);
+    font-weight: 700;
+}
+
+
+/* ==========================================================
+   RESPONSIVE
+   ========================================================== */
+
+@media (max-width: 800px) {
+
+    body {
+        padding: 1px 0.6rem;
+    }
+
+    .workflow-container {
+        margin: 1rem auto;
+        padding: 1.2rem 0.8rem;
+        border-radius: 14px;
+    }
+
+    .workflow-table {
+        font-size: 0.82rem;
+    }
+
+    .workflow-table thead th,
+    .workflow-table td {
+        padding: 0.7rem 0.5rem;
+    }
+
+    .workflow-table td:nth-child(4),
+    .workflow-table thead th:nth-child(4) {
+        display: none;
+    }
+
+    .workflow-table td:first-child {
+        width: 42px;
+    }
+
+    .workflow-detail {
+        margin-left: 0.5rem;
+    }
+
+    .workflow-software {
+        white-space: normal;
+    }
+
+    .workflow-footer {
+        flex-direction: column;
+        gap: 0.4rem;
+    }
+}
+
+
+/* ==========================================================
+   PETITS ÉCRANS
+   ========================================================== */
+
+@media (max-width: 480px) {
+
+    .workflow-header h1 {
+        font-size: 1.4rem;
+    }
+
+    .workflow-intro {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .workflow-table thead th {
+        font-size: 0.65rem;
+    }
+
+    .workflow-table summary {
+        font-size: 0.82rem;
+    }
+
+    .workflow-detail {
+        padding: 0.7rem;
+        font-size: 0.8rem;
+    }
+}

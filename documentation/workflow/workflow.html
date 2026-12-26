@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Workflow de traitement astrophotographique avec Siril et GIMP.">
+    <title>Workflow astrophotographie — MAST_Siril</title>
+
+    <link rel="stylesheet" href="./workflow.css">
+</head>
+
+<body>
+
+<main class="workflow-container">
+
+    <header class="workflow-header">
+        <div class="workflow-header-content">
+            <span class="workflow-label">MAST_Siril · Documentation</span>
+            <h1>Workflow astrophotographique</h1>
+            <p>
+                Les différentes étapes du traitement des images du ciel profond
+                avec Siril et GIMP.
+            </p>
+        </div>
+    </header>
+
+    <div class="workflow-intro">
+        <p>
+            Clique sur une étape pour afficher les opérations détaillées.
+        </p>
+        <span class="workflow-count">14 étapes</span>
+    </div>
+
+    <div class="workflow-table-wrapper">
+        <table class="workflow-table">
+
+            <thead>
+                <tr>
+                    <th class="column-number">N°</th>
+                    <th>Étape / Opération</th>
+                    <th>Logiciel</th>
+                    <th>Objectif</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+                <tr>
+                    <td class="step-number">01</td>
+                    <td>
+                        <details>
+                            <summary>Préparation de l'image</summary>
+                            <div class="workflow-detail">
+                                <strong>Préparer l'image avant le traitement.</strong>
+                                <ul>
+                                    <li>Ouverture de l'image empilée dans Siril.</li>
+                                    <li>Vérification de l'histogramme et des niveaux.</li>
+                                    <li>Éventuel recadrage des bordures.</li>
+                                    <li>Enregistrement d'une copie de travail.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">Siril</td>
+                    <td class="workflow-objective">Obtenir une image propre et exploitable.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">02</td>
+                    <td>
+                        <details>
+                            <summary>Étirement de l'image</summary>
+                            <div class="workflow-detail">
+                                <strong>Révéler les informations contenues dans l'image linéaire.</strong>
+                                <ul>
+                                    <li>Utilisation de l'histogramme ou de l'étirement asinh.</li>
+                                    <li>Révélation progressive des faibles signaux.</li>
+                                    <li>Préservation des zones lumineuses.</li>
+                                    <li>Contrôle de la dynamique globale.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">Siril</td>
+                    <td class="workflow-objective">Révéler les détails faibles sans saturer les hautes lumières.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">03</td>
+                    <td>
+                        <details>
+                            <summary>Séparation des étoiles</summary>
+                            <div class="workflow-detail">
+                                <strong>Créer deux images indépendantes : le fond de ciel et les étoiles.</strong>
+                                <ul>
+                                    <li>Application de StarNet.</li>
+                                    <li>Génération d'une image sans étoiles.</li>
+                                    <li>Conservation d'une image contenant les étoiles.</li>
+                                    <li>Vérification des artefacts de séparation.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">Siril / StarNet.py</td>
+                    <td class="workflow-objective">Traiter séparément les étoiles et les objets du ciel profond.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">04</td>
+                    <td>
+                        <details>
+                            <summary>Correction du fond de ciel</summary>
+                            <div class="workflow-detail">
+                                <strong>Uniformiser le fond de ciel de l'image sans étoiles.</strong>
+                                <ul>
+                                    <li>Analyse des gradients résiduels.</li>
+                                    <li>Correction des variations d'éclairage.</li>
+                                    <li>Neutralisation des dominantes colorées indésirables.</li>
+                                    <li>Préservation des faibles nébulosités.</li>
+                                </ul>
+                                <p><strong>Outil :</strong> fonctions disponibles dans PyGapM27.</p>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / PyGapM27</td>
+                    <td class="workflow-objective">Obtenir un fond de ciel homogène et naturel.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">05</td>
+                    <td>
+                        <details>
+                            <summary>Contraste général</summary>
+                            <div class="workflow-detail">
+                                <strong>Améliorer la dynamique globale de l'image.</strong>
+                                <ul>
+                                    <li>Ajustement des niveaux.</li>
+                                    <li>Réglage des courbes.</li>
+                                    <li>Contrôle des noirs et des hautes lumières.</li>
+                                    <li>Préservation des détails dans les zones lumineuses.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP</td>
+                    <td class="workflow-objective">Donner du relief et de la profondeur à l'image.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">06</td>
+                    <td>
+                        <details>
+                            <summary>Contraste local</summary>
+                            <div class="workflow-detail">
+                                <strong>Faire ressortir les structures et les détails locaux.</strong>
+                                <ul>
+                                    <li>Renforcement du contraste à différentes échelles.</li>
+                                    <li>Accentuation des structures nébulaires.</li>
+                                    <li>Utilisation de masques pour limiter les effets.</li>
+                                    <li>Surveillance des halos et des artefacts.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / G'MIC-Qt</td>
+                    <td class="workflow-objective">Mettre en valeur les structures fines.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">07</td>
+                    <td>
+                        <details>
+                            <summary>Réduction du bruit</summary>
+                            <div class="workflow-detail">
+                                <strong>Atténuer le bruit résiduel du fond de ciel.</strong>
+                                <ul>
+                                    <li>Réduction du bruit chromatique.</li>
+                                    <li>Réduction du bruit de luminance.</li>
+                                    <li>Application sélective avec des masques.</li>
+                                    <li>Préservation des détails fins.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / G'MIC-Qt</td>
+                    <td class="workflow-objective">Obtenir une image plus propre sans lisser les détails.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">08</td>
+                    <td>
+                        <details>
+                            <summary>Accentuation des détails</summary>
+                            <div class="workflow-detail">
+                                <strong>Renforcer les détails présents dans les nébulosités et les galaxies.</strong>
+                                <ul>
+                                    <li>Accentuation des structures fines.</li>
+                                    <li>Renforcement sélectif des détails.</li>
+                                    <li>Utilisation de masques de protection.</li>
+                                    <li>Contrôle des artefacts et du bruit accentué.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / G'MIC-Qt</td>
+                    <td class="workflow-objective">Améliorer la lisibilité des détails.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">09</td>
+                    <td>
+                        <details>
+                            <summary>Travail sur les couleurs</summary>
+                            <div class="workflow-detail">
+                                <strong>Harmoniser et valoriser les couleurs de l'image.</strong>
+                                <ul>
+                                    <li>Ajustement de la balance des couleurs.</li>
+                                    <li>Correction des dominantes.</li>
+                                    <li>Réglage de la saturation.</li>
+                                    <li>Travail sélectif sur les différentes zones.</li>
+                                </ul>
+                                <p><strong>Outil :</strong> fonctions disponibles dans PyGapM27.</p>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / PyGapM27</td>
+                    <td class="workflow-objective">Obtenir un rendu colorimétrique cohérent et esthétique.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">10</td>
+                    <td>
+                        <details>
+                            <summary>Réduction des étoiles</summary>
+                            <div class="workflow-detail">
+                                <strong>Réduire la présence visuelle des étoiles.</strong>
+                                <ul>
+                                    <li>Application de Shrink Stars.</li>
+                                    <li>Réduction de la taille apparente des étoiles.</li>
+                                    <li>Contrôle de leur forme et de leur luminosité.</li>
+                                    <li>Préservation des étoiles les plus importantes.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / Py-Astro</td>
+                    <td class="workflow-objective">Mieux mettre en valeur les objets du ciel profond.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">11</td>
+                    <td>
+                        <details>
+                            <summary>Amélioration des couleurs stellaires</summary>
+                            <div class="workflow-detail">
+                                <strong>Valoriser les différences de couleurs entre les étoiles.</strong>
+                                <ul>
+                                    <li>Application de Enhance Star Colours.</li>
+                                    <li>Renforcement des nuances colorées.</li>
+                                    <li>Conservation d'un rendu naturel.</li>
+                                    <li>Contrôle des étoiles très lumineuses.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP / Py-Astro</td>
+                    <td class="workflow-objective">Faire ressortir la diversité des couleurs stellaires.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">12</td>
+                    <td>
+                        <details>
+                            <summary>Ajustement de la luminosité des étoiles</summary>
+                            <div class="workflow-detail">
+                                <strong>Équilibrer la luminosité de la couche stellaire.</strong>
+                                <ul>
+                                    <li>Ajustement des niveaux et des courbes.</li>
+                                    <li>Contrôle des étoiles les plus brillantes.</li>
+                                    <li>Préservation des étoiles faibles.</li>
+                                    <li>Recherche d'un équilibre avec le fond de ciel.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP</td>
+                    <td class="workflow-objective">Éviter que les étoiles dominent excessivement l'image.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">13</td>
+                    <td>
+                        <details>
+                            <summary>Recomposition de l'image</summary>
+                            <div class="workflow-detail">
+                                <strong>Réunir le fond de ciel traité et la couche stellaire.</strong>
+                                <ul>
+                                    <li>Importation des deux images dans GIMP.</li>
+                                    <li>Superposition des calques.</li>
+                                    <li>Réglage des modes de fusion et de l'opacité.</li>
+                                    <li>Vérification des raccords et des éventuels artefacts.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP</td>
+                    <td class="workflow-objective">Obtenir une image finale équilibrée.</td>
+                </tr>
+
+                <tr>
+                    <td class="step-number">14</td>
+                    <td>
+                        <details>
+                            <summary>Vérification et exportation</summary>
+                            <div class="workflow-detail">
+                                <strong>Contrôler le résultat et préparer les fichiers finaux.</strong>
+                                <ul>
+                                    <li>Vérification à différentes échelles de zoom.</li>
+                                    <li>Contrôle du bruit, des étoiles et des couleurs.</li>
+                                    <li>Vérification des bordures et des artefacts.</li>
+                                    <li>Conservation d'une version avec calques au format XCF.</li>
+                                    <li>Exportation en TIFF, PNG ou JPEG.</li>
+                                </ul>
+                            </div>
+                        </details>
+                    </td>
+                    <td class="workflow-software">GIMP</td>
+                    <td class="workflow-objective">Finaliser et archiver le traitement.</td>
+                </tr>
+
+            </tbody>
+        </table>
+    </div>
+
+    <footer class="workflow-footer">
+        <span>MAST_Siril</span>
+        <span>Workflow de traitement astrophotographique</span>
+    </footer>
+
+</main>
+
+</body>
+</html>

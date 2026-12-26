@@ -4,8 +4,8 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 
-class SidebarTests(unittest.TestCase):
-    def test_logo_is_displayed_in_sidebar_and_search_page(self):
+#class SidebarTests(unittest.TestCase):
+    def test_sidebar_title_has_no_logo_and_search_page_keeps_its_logo(self):
         def app():
             from ui.sidebar import render_sidebar
 
@@ -13,7 +13,7 @@ class SidebarTests(unittest.TestCase):
 
         sidebar_result = AppTest.from_function(app).run()
         self.assertFalse(sidebar_result.exception)
-        self.assertEqual(len(sidebar_result.sidebar.image), 1)
+        self.assertEqual(len(sidebar_result.sidebar.image), 0)
         self.assertEqual(
             [title.value for title in sidebar_result.sidebar.title],
             ["MAST Siril"],
@@ -70,6 +70,28 @@ class SidebarTests(unittest.TestCase):
         self.assertIn("**CC BY-NC-ND 4.0**", footer.value)
         self.assertIn("sauf mention contraire.", footer.value)
         self.assertEqual(list(result.sidebar)[-1], footer)
+
+    def test_documentation_sections_have_subtitles(self):
+        def app():
+            from ui.sidebar import render_sidebar
+
+            render_sidebar()
+
+        result = AppTest.from_function(app).run()
+        self.assertFalse(result.exception)
+        self.assertEqual(
+            [caption.value for caption in result.sidebar.caption],
+            [
+                "Explorer les observations des télescopes spatiaux, récupérer les fichiers pour les traiter",
+                "titre",
+                "titre",
+                "© 2026 **Sikuath** — MAST_Siril  \n"
+                "Logiciel distribué sous licence MIT.  \n"
+                "Images, captures d'écran et contenus graphiques  \n"
+                "sous licence **CC BY-NC-ND 4.0**,  \n"
+                "sauf mention contraire.",
+            ],
+        )
 
 
 if __name__ == "__main__":

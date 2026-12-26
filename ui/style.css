@@ -52,6 +52,35 @@ section[data-testid="stSidebar"] h3 {
     color: #fff !important;
 }
 
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] [data-testid="stMarkdownContainer"] p:first-child {
+    color: #fff;
+    font-size: 1.5rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+}
+
+section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] [data-testid="stMarkdownContainer"] p {
+    display: block;
+    margin: 0;
+    white-space: normal;
+}
+
+section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] [data-testid="stMarkdownContainer"] p + p {
+    color: var(--text);
+    font-size: 0.875rem;
+    font-weight: 400;
+    letter-spacing: normal;
+    line-height: 1.6;
+    margin-top: 1rem;
+    opacity: 0.6;
+}
+
+section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] [data-testid="stMarkdownContainer"] p + p::before {
+    content: none;
+}
+
 [data-testid="stSidebarNav"] a {
     border-radius: 10px;
     transition: background-color 150ms ease, color 150ms ease;

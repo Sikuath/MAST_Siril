@@ -3,7 +3,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from ui.sidebar import render_sidebar
+from ui.sidebar import WORKFLOW_NAVIGATION_LABEL, render_sidebar
 
 
 logo_path = Path(__file__).resolve().parent / "assets" / "Icone.png"
@@ -31,27 +31,33 @@ if css.strip():
 configuration_page = st.Page(
     "ui/pages/configuration.py", title="Configuration", icon="⚙️", visibility="hidden"
 )
-pages = [
-    st.Page(
-        "ui/pages/recherche_aladin.py",
-        title="Recherche Aladin",
-        icon="🌌",
-        default=True,
-    ),
-    st.Page(
-        "ui/pages/recherche_mast.py",
-        title=f"![MAST Siril]({logo_data_uri}) Recherche MAST",
-        icon="",
-    ),
-    st.Page("ui/pages/mosaiques.py", title="Mosaïques", icon="🧩"),
-    st.Page("ui/pages/palettes_jwst.py", title="Recomposition et palettes", icon="🎨"),
-    st.Page(
-        "ui/pages/traitement_siril.py",
-        title=f"![Siril]({siril_icon_data_uri}) Ouverture de Siril",
-        icon="",
-    ),
-    configuration_page,
-]
+pages = {
+    WORKFLOW_NAVIGATION_LABEL: [
+        st.Page(
+            "ui/pages/recherche_aladin.py",
+            title="Recherche Aladin",
+            icon="🌌",
+            default=True,
+        ),
+        st.Page(
+            "ui/pages/recherche_mast.py",
+            title=f"![MAST Siril]({logo_data_uri}) Recherche MAST",
+            icon="",
+        ),
+        st.Page("ui/pages/mosaiques.py", title="Mosaïques", icon="🧩"),
+        st.Page(
+            "ui/pages/palettes_jwst.py",
+            title="Recomposition et palettes",
+            icon="🎨",
+        ),
+        st.Page(
+            "ui/pages/traitement_siril.py",
+            title=f"![Siril]({siril_icon_data_uri}) Ouverture de Siril",
+            icon="",
+        ),
+        configuration_page,
+    ],
+}
 page = st.navigation(pages, position="sidebar")
 if page.url_path != "traitement_siril":
     st.session_state.pop("siril_gui_launch_result", None)

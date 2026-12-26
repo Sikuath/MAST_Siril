@@ -3,20 +3,21 @@ from pathlib import Path
 import streamlit as st
 
 
+WORKFLOW_TITLE = "WORKFLOW"
+WORKFLOW_CAPTION = "Naviguer dans les différentes étapes de l'application."
+WORKFLOW_NAVIGATION_LABEL = f"{WORKFLOW_TITLE}\n\n{WORKFLOW_CAPTION}"
+
+
 def render_sidebar(configuration_page=None):
     with st.sidebar:
-        logo_column, title_column = st.columns([1, 4], vertical_alignment="center")
-        logo_column.image(
-            Path(__file__).resolve().parents[1] / "assets" / "Icone.png",
-            width=20,
-        )
-        title_column.title("MAST Siril")
-        st.caption("Explorer les observations des télescopes spaciaux, récupérer les fichiers pour les traiter")
+        st.title("MAST Siril")
+        st.caption("Configurer l'application MAST Siril.")
         if configuration_page is not None:
             st.page_link(configuration_page, label="Configuration", icon="⚙️")
         
         st.divider()
-        st.subheader("Documentation workflow MAST Siril")
+        st.subheader("Documentation workflow")
+        st.caption("Documentation des workflows de l'application.")
 
         documentation_dir = Path(__file__).resolve().parent.parent / "documentation"
 
@@ -41,6 +42,7 @@ def render_sidebar(configuration_page=None):
                 st.divider()
         st.divider()
         st.subheader("Documentation télescopes")
+        st.caption("Documentation des télescopes utilisés dans l'application.")
         documentation_dir = Path(__file__).resolve().parent.parent / "documentation"
         for telescope in ("JWST", "HST", "ROMAN"):
             with st.expander(telescope):
@@ -48,6 +50,8 @@ def render_sidebar(configuration_page=None):
                     (documentation_dir / f"{telescope}.md").read_text(encoding="utf-8")
                 )
         st.divider()
+        st.subheader("Liens utiles")
+        st.caption("Accéder aux ressources en ligne.")
         st.markdown(
             "[Portail MAST](https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html)"
         )
