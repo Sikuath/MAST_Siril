@@ -29,7 +29,7 @@
         <p>
             Cliquer sur une étape pour afficher les opérations détaillées.
         </p>
-        <span class="workflow-count">14 étapes</span>
+        <span class="workflow-count">16 étapes</span>
     </div>
 
     <div class="workflow-table-wrapper">
@@ -46,6 +46,7 @@
 
             <tbody>
 
+                <!-- ÉTAPE 01 -->
                 <tr>
                     <td class="step-number">01</td>
                     <td>
@@ -54,33 +55,48 @@
                             <div class="workflow-detail">
                                 <strong>Préparer l'image avant le traitement.</strong>
                                 <ul>
-                                    <li>Composition RVB de l'image dans Siril.</li>
-                                    <li>Visualisation en mode linéaire.</li>
-                                    <li>Faire un étirement asinh pour révéler progressivement les nébulosités.</li>
-                                    <li>Vérifier l'orientation de l'image et éventuellement la corriger. Convention Atlas : Nord en haut et Est à gauche.</li>
-                                    <li>Recadrer l'image pour supprimer les bordures indésirables.</li>
+                                    <li>Composition RVB de l'image dans Siril, si nécessaire.</li>
+                                    <li>Visualisation des données en mode linéaire.</li>
+                                    <li>Utilisation de l'auto-ajustement de Siril uniquement pour visualiser les données.</li>
+                                    <li>Vérification de l'orientation native et de la cohérence du WCS.</li>
+                                    <li>Conservation de l'orientation d'origine des produits MAST.</li>
+                                    <li>Correction de l'orientation uniquement si elle est souhaitée.</li>
+                                    <li>Recadrage éventuel pour supprimer les bordures indésirables.</li>
                                 </ul>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    conserver le FITS original et ses métadonnées.
+                                    Ne pas effectuer de résolution astrométrique si le WCS est déjà valide.
+                                </p>
                             </div>
                         </details>
                     </td>
                     <td class="workflow-software">Siril</td>
-                    <td class="workflow-objective">Préparer l'image pour l'étirement.</td>
+                    <td class="workflow-objective">Préparer les données pour le traitement.</td>
                 </tr>
 
+                <!-- ÉTAPE 02 -->
                 <tr>
                     <td class="step-number">02</td>
                     <td>
                         <details>
                             <summary>Étirement de l'image</summary>
                             <div class="workflow-detail">
-                                <strong>Révéler les informations contenues dans l'image linéaire.</strong>
+                                <strong>Révéler progressivement les informations contenues dans l'image linéaire.</strong>
                                 <ul>
-                                    <li>Faire un étirement par histogrammede l'image.</li>
-                                    <li>Premier étirement : faire apparaître les structures principales.</li>
-                                    <li>Deuxième étirement : révéler les extensions faibles.</li>
-                                    <li>Troisième ajustement éventuel : équilibrer les tons moyens et le fond de ciel.</li>
-                                    <li>Contrôler la dynamique globale avec un étirement par courbe (S).</li>
+                                    <li>Réaliser un premier étirement avec Asinh ou Transformation de l'histogramme.</li>
+                                    <li>Faire apparaître les structures principales.</li>
+                                    <li>Ajuster progressivement les tons moyens pour révéler les extensions faibles.</li>
+                                    <li>Effectuer des ajustements supplémentaires uniquement si nécessaire.</li>
+                                    <li>Contrôler la dynamique globale avec Transformation des courbes.</li>
+                                    <li>Appliquer éventuellement une courbe en S légère pour renforcer le contraste.</li>
+                                    <li>Surveiller l'écrêtage des ombres et des hautes lumières.</li>
                                 </ul>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    l'auto-ajustement de Siril est un mode de visualisation.
+                                    Il ne remplace pas un véritable étirement des données.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -88,18 +104,31 @@
                     <td class="workflow-objective">Révéler les détails faibles sans saturer les hautes lumières.</td>
                 </tr>
 
+                <!-- ÉTAPE 03 -->
                 <tr>
                     <td class="step-number">03</td>
                     <td>
                         <details>
                             <summary>Séparation des étoiles</summary>
                             <div class="workflow-detail">
-                                <strong>Créer deux images indépendantes : le fond de ciel et les étoiles.</strong>
+                                <strong>Séparer le fond de ciel et les étoiles pour les traiter indépendamment.</strong>
                                 <ul>
-                                    <li>Utiliser le script python en activant "Starmask".</li>
-                                    <li>Enregistrer la starless.</li>
+                                    <li>Exécuter le script Python StarNet.py.</li>
+                                    <li>Activer l'option Starmask si nécessaire pour la reconstruction.</li>
+                                    <li>Générer l'image Starless.</li>
+                                    <li>Enregistrer la Starless.</li>
+                                    <li>Conserver le masque d'étoiles.</li>
+                                    <li>Générer éventuellement la couche stellaire par soustraction pour la recomposition dans Siril.</li>
                                 </ul>
-                                <p><strong>Outil :</strong> Script python StarNet.py.</p>
+                                <p>
+                                    <strong>Outil :</strong>
+                                    Script Python StarNet.py.
+                                </p>
+                                <p>
+                                    <strong>Remarque :</strong>
+                                    le Starmask et la couche stellaire par soustraction peuvent être très proches.
+                                    Vérifier leur utilité respective avant de multiplier les fichiers.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -107,25 +136,41 @@
                     <td class="workflow-objective">Traiter séparément les étoiles et les objets du ciel profond.</td>
                 </tr>
 
+                <!-- ÉTAPE 04 -->
                 <tr>
                     <td class="step-number">04</td>
                     <td>
                         <details>
                             <summary>Correction du fond de ciel de la Starless</summary>
                             <div class="workflow-detail">
-                                <strong>Améliorer le fond de ciel de l'image sans étoiles.</strong>
+                                <strong>Analyser et corriger sélectivement le fond de ciel de l'image sans étoiles.</strong>
                                 <ul>
-                                    <li>Correction des variations d'éclairage.</li>
-                                    <li>Neutralisation des dominantes colorées indésirables.</li>
-                                    <li>Préservation des faibles nébulosités.</li>
+                                    <li>Analyser les éventuels gradients résiduels.</li>
+                                    <li>Identifier les variations d'éclairage suspectes.</li>
+                                    <li>Corriger localement les variations indésirables si nécessaire.</li>
+                                    <li>Neutraliser les dominantes colorées réellement indésirables.</li>
+                                    <li>Utiliser des masques pour limiter les corrections.</li>
+                                    <li>Préserver les faibles nébulosités et les structures diffuses.</li>
+                                    <li>Comparer régulièrement avec l'image non corrigée.</li>
                                 </ul>
+                                <p>
+                                    <strong>Outils :</strong>
+                                    Courbes, Balance des couleurs, masques de calque et pinceau doux dans GIMP.
+                                </p>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    cette étape est facultative.
+                                    Une variation du fond peut correspondre à un signal astrophysique réel
+                                    et ne doit pas être supprimée automatiquement.
+                                </p>
                             </div>
                         </details>
                     </td>
-                    <td class="workflow-software">GIMP / PyGapM27</td>
-                    <td class="workflow-objective">Obtenir un fond de ciel homogène et naturel.</td>
+                    <td class="workflow-software">GIMP</td>
+                    <td class="workflow-objective">Corriger les défauts du fond sans supprimer le signal faible.</td>
                 </tr>
 
+                <!-- ÉTAPE 05 -->
                 <tr>
                     <td class="step-number">05</td>
                     <td>
@@ -137,8 +182,14 @@
                                     <li>Ajustement des niveaux.</li>
                                     <li>Réglage des courbes.</li>
                                     <li>Contrôle des noirs et des hautes lumières.</li>
+                                    <li>Renforcement modéré du contraste global.</li>
                                     <li>Préservation des détails dans les zones lumineuses.</li>
+                                    <li>Surveillance des zones sombres pour éviter leur écrêtage.</li>
                                 </ul>
+                                <p>
+                                    <strong>Outils :</strong>
+                                    Niveaux et Courbes dans GIMP.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -146,6 +197,7 @@
                     <td class="workflow-objective">Donner du relief et de la profondeur à l'image.</td>
                 </tr>
 
+                <!-- ÉTAPE 06 -->
                 <tr>
                     <td class="step-number">06</td>
                     <td>
@@ -158,8 +210,12 @@
                                     <li>Accentuation des structures nébulaires.</li>
                                     <li>Utilisation de masques pour limiter les effets.</li>
                                     <li>Surveillance des halos et des artefacts.</li>
+                                    <li>Comparaison avec l'image originale.</li>
                                 </ul>
-                                <p><strong>Outil :</strong> local contrast dans G'MIC-Qt.</p>
+                                <p>
+                                    <strong>Outil :</strong>
+                                    Local Contrast dans G'MIC-Qt.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -167,6 +223,7 @@
                     <td class="workflow-objective">Mettre en valeur les structures fines.</td>
                 </tr>
 
+                <!-- ÉTAPE 07 -->
                 <tr>
                     <td class="step-number">07</td>
                     <td>
@@ -175,12 +232,17 @@
                             <div class="workflow-detail">
                                 <strong>Atténuer le bruit résiduel du fond de ciel.</strong>
                                 <ul>
-                                    <li>Réduction du bruit chromatique.</li>
-                                    <li>Réduction du bruit de luminance.</li>
-                                    <li>Application sélective avec des masques.</li>
-                                    <li>Préservation des détails fins.</li>
+                                    <li>Évaluer le bruit de luminance.</li>
+                                    <li>Évaluer le bruit chromatique.</li>
+                                    <li>Appliquer une réduction du bruit adaptée.</li>
+                                    <li>Utiliser des masques pour limiter le traitement aux zones concernées.</li>
+                                    <li>Préserver les filaments et les détails fins.</li>
+                                    <li>Éviter le lissage excessif des structures diffuses.</li>
                                 </ul>
-                                <p><strong>Outil :</strong> denoise dans G'MIC-Qt.</p>
+                                <p>
+                                    <strong>Outil :</strong>
+                                    filtres de réduction du bruit disponibles dans G'MIC-Qt.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -188,6 +250,7 @@
                     <td class="workflow-objective">Obtenir une image plus propre sans lisser les détails.</td>
                 </tr>
 
+                <!-- ÉTAPE 08 -->
                 <tr>
                     <td class="step-number">08</td>
                     <td>
@@ -199,9 +262,19 @@
                                     <li>Accentuation des structures fines.</li>
                                     <li>Renforcement sélectif des détails.</li>
                                     <li>Utilisation de masques de protection.</li>
-                                    <li>Contrôle des artefacts et du bruit accentué.</li>
+                                    <li>Contrôle des halos et des artefacts.</li>
+                                    <li>Surveillance du bruit accentué.</li>
+                                    <li>Comparaison avec l'image originale.</li>
                                 </ul>
-                                <p><strong>Outil :</strong> Details et Unsharp Mask dans G'MIC-Qt.</p>
+                                <p>
+                                    <strong>Outils :</strong>
+                                    Details et Unsharp Mask dans G'MIC-Qt.
+                                </p>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    ne pas cumuler systématiquement les filtres.
+                                    Choisir l'accentuation adaptée aux détails réellement présents.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -209,6 +282,7 @@
                     <td class="workflow-objective">Améliorer la lisibilité des détails.</td>
                 </tr>
 
+                <!-- ÉTAPE 09 -->
                 <tr>
                     <td class="step-number">09</td>
                     <td>
@@ -217,38 +291,63 @@
                             <div class="workflow-detail">
                                 <strong>Harmoniser et valoriser les couleurs de l'image.</strong>
                                 <ul>
-                                    <li>Équilibrer les couleurs avec la balance des couleurs.</li>
-                                    <li>Correction des dominantes avec Courbes RVB.</li>
-                                    <li>Ajuster la chrominance.</li>
-                                    <li>Valoriser les couleurs avec Vibrance.</li>
+                                    <li>Équilibrer les couleurs avec la Balance des couleurs.</li>
+                                    <li>Corriger les dominantes avec les Courbes RVB.</li>
+                                    <li>Ajuster la chrominance avec Teinte-Chroma.</li>
+                                    <li>Valoriser les couleurs avec Vibrance, si disponible.</li>
+                                    <li>Effectuer des corrections sélectives avec des masques de calque.</li>
+                                    <li>Surveiller les saturations excessives.</li>
+                                    <li>Préserver les nuances et les transitions colorées.</li>
                                 </ul>
-                                <p><strong>Outils :</strong>Vibrance/Color Balance/Colorize/Hue/Saturation/Lab dans G'MIC-Qt.</p>
-                                <p><strong>Outil :</strong>Accentuation des couleurs dans PyGapM27.</p>
+                                <p>
+                                    <strong>Outils GIMP :</strong>
+                                    Balance des couleurs, Courbes RVB, Teinte-Chroma et masques de calque.
+                                </p>
+                                <p>
+                                    <strong>Outils G'MIC-Qt :</strong>
+                                    Vibrance, si disponible dans la version installée.
+                                </p>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    les couleurs des images spatiales peuvent être des représentations
+                                    attribuées à différentes bandes spectrales.
+                                    Ne pas chercher systématiquement à obtenir des couleurs naturelles au sens photographique.
+                                </p>
                             </div>
                         </details>
                     </td>
-                    <td class="workflow-software">GIMP / PyGapM27</td>
-                    <td class="workflow-objective">Obtenir un rendu colorimétrique cohérent et esthétique.</td>
+                    <td class="workflow-software">GIMP / G'MIC-Qt</td>
+                    <td class="workflow-objective">Obtenir un rendu colorimétrique cohérent et maîtrisé.</td>
                 </tr>
 
+                <!-- ÉTAPE 10 -->
                 <tr>
-                <td class="step-number">10</td>
+                    <td class="step-number">10</td>
                     <td>
                         <details>
-                            <summary>Enregistrement du travail</summary>
+                            <summary>Sauvegarde de la Starless</summary>
                             <div class="workflow-detail">
-                                <strong>Transition starless - masque d'étoiles</strong>
+                                <strong>Enregistrer le fond de ciel traité et préparer la couche stellaire.</strong>
                                 <ul>
-                                    <li>Enregistrer la starless aux format .xcf et .fits.</li>
-                                    <li>Ouvrir le masque d'étoiles avec Gimp.</li>
+                                    <li>Enregistrer le projet GIMP au format XCF.</li>
+                                    <li>Exporter une version de la Starless traitée dans un format adapté à la recomposition.</li>
+                                    <li>Conserver la couche stellaire originale séparément.</li>
+                                    <li>Vérifier les dimensions et l'alignement des images.</li>
+                                    <li>Conserver le FITS scientifique original sans modification.</li>
                                 </ul>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    un export depuis GIMP ne garantit pas la conservation des valeurs numériques,
+                                    des unités physiques ou du WCS du FITS original.
+                                </p>
                             </div>
                         </details>
                     </td>
                     <td class="workflow-software">GIMP</td>
-                    <td class="workflow-objective">Préparer le masque d'étoiles sous Gimp.</td>
+                    <td class="workflow-objective">Sauvegarder la Starless traitée et préparer la recomposition.</td>
                 </tr>
 
+                <!-- ÉTAPE 11 -->
                 <tr>
                     <td class="step-number">11</td>
                     <td>
@@ -257,12 +356,17 @@
                             <div class="workflow-detail">
                                 <strong>Réduire la présence visuelle des étoiles.</strong>
                                 <ul>
+                                    <li>Travailler sur la couche stellaire, et non sur la Starless.</li>
                                     <li>Application de Shrink Stars.</li>
                                     <li>Réduction de la taille apparente des étoiles.</li>
                                     <li>Contrôle de leur forme et de leur luminosité.</li>
                                     <li>Préservation des étoiles les plus importantes.</li>
+                                    <li>Vérification de l'absence d'artefacts.</li>
                                 </ul>
-                                <p><strong>Outil :</strong>Effects de traitements des étoiles dans Py-Astro.</p>
+                                <p>
+                                    <strong>Outil :</strong>
+                                    Shrink Stars dans Py-Astro.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -270,6 +374,7 @@
                     <td class="workflow-objective">Mieux mettre en valeur les objets du ciel profond.</td>
                 </tr>
 
+                <!-- ÉTAPE 12 -->
                 <tr>
                     <td class="step-number">12</td>
                     <td>
@@ -279,11 +384,15 @@
                                 <strong>Valoriser les différences de couleurs entre les étoiles.</strong>
                                 <ul>
                                     <li>Application de Enhance Star Colours.</li>
-                                    <li>Renforcement des nuances colorées.</li>
-                                    <li>Conservation d'un rendu naturel.</li>
+                                    <li>Renforcement modéré des nuances colorées.</li>
+                                    <li>Conservation d'un rendu équilibré.</li>
                                     <li>Contrôle des étoiles très lumineuses.</li>
+                                    <li>Éviter les dominantes artificielles.</li>
                                 </ul>
-                                <p><strong>Outil :</strong>Effects de traitements des étoiles dans Py-Astro.</p>
+                                <p>
+                                    <strong>Outil :</strong>
+                                    Enhance Star Colours dans Py-Astro.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -291,6 +400,7 @@
                     <td class="workflow-objective">Faire ressortir la diversité des couleurs stellaires.</td>
                 </tr>
 
+                <!-- ÉTAPE 13 -->
                 <tr>
                     <td class="step-number">13</td>
                     <td>
@@ -303,7 +413,12 @@
                                     <li>Contrôle des étoiles les plus brillantes.</li>
                                     <li>Préservation des étoiles faibles.</li>
                                     <li>Recherche d'un équilibre avec le fond de ciel.</li>
+                                    <li>Vérification de la cohérence de la couche stellaire.</li>
                                 </ul>
+                                <p>
+                                    <strong>Outils :</strong>
+                                    Niveaux et Courbes dans GIMP.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -311,23 +426,29 @@
                     <td class="workflow-objective">Éviter que les étoiles dominent excessivement l'image.</td>
                 </tr>
 
+                <!-- ÉTAPE 14 -->
                 <tr>
-                <td class="step-number">14</td>
+                    <td class="step-number">14</td>
                     <td>
                         <details>
-                            <summary>Enregistrement du travail</summary>
+                            <summary>Sauvegarde de la couche stellaire</summary>
                             <div class="workflow-detail">
-                                <strong>Transition masque d'étoiles - image finale</strong>
+                                <strong>Enregistrer la couche stellaire traitée avant la recomposition.</strong>
                                 <ul>
-                                    <li>Enregistrer le masque d'étoiles aux format .xcf et .fits.</li>
+                                    <li>Enregistrer le projet GIMP au format XCF.</li>
+                                    <li>Exporter la couche stellaire traitée dans un format adapté à Siril.</li>
+                                    <li>Vérifier les dimensions de la couche stellaire.</li>
+                                    <li>Vérifier son alignement avec la Starless.</li>
+                                    <li>Conserver une copie de la couche stellaire originale.</li>
                                 </ul>
                             </div>
                         </details>
                     </td>
                     <td class="workflow-software">GIMP</td>
-                    <td class="workflow-objective">Préparer l'image finale.</td>
+                    <td class="workflow-objective">Préparer la couche stellaire pour la recomposition.</td>
                 </tr>
 
+                <!-- ÉTAPE 15 -->
                 <tr>
                     <td class="step-number">15</td>
                     <td>
@@ -336,11 +457,22 @@
                             <div class="workflow-detail">
                                 <strong>Réunir le fond de ciel traité et la couche stellaire.</strong>
                                 <ul>
-                                    <li>Faire la recomposition dans Siril.</li>
-                                    <li>Régler les facteurs d'étirement.</li>
-                                    <li>Vérifier les raccords et des éventuels artefacts.</li>
+                                    <li>Ouvrir les deux couches dans Siril.</li>
+                                    <li>Vérifier leur alignement et leurs dimensions.</li>
+                                    <li>Effectuer la recomposition avec la méthode adaptée à la couche stellaire.</li>
+                                    <li>Régler les niveaux et les facteurs de recomposition si nécessaire.</li>
+                                    <li>Vérifier les raccords entre les étoiles et le fond.</li>
+                                    <li>Contrôler les halos, les artefacts et les variations de luminosité.</li>
+                                    <li>Comparer le résultat avec l'image de départ.</li>
                                 </ul>
-                                <p><strong>Outil :</strong>Recomposition des étoiles.</p>
+                                <p>
+                                    <strong>Outil :</strong>
+                                    recomposition des étoiles dans Siril.
+                                </p>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    utiliser une méthode de recomposition compatible avec le type de couche stellaire exporté.
+                                </p>
                             </div>
                         </details>
                     </td>
@@ -348,25 +480,32 @@
                     <td class="workflow-objective">Obtenir une image finale équilibrée.</td>
                 </tr>
 
+                <!-- ÉTAPE 16 -->
                 <tr>
                     <td class="step-number">16</td>
                     <td>
                         <details>
                             <summary>Vérification et exportation</summary>
                             <div class="workflow-detail">
-                                <strong>Contrôler le résultat final.</strong>
+                                <strong>Contrôler le résultat final et préparer les fichiers de sortie.</strong>
                                 <ul>
                                     <li>Vérification à différentes échelles de zoom.</li>
                                     <li>Contrôle du bruit, des étoiles et des couleurs.</li>
                                     <li>Vérification des bordures et des artefacts.</li>
-                                    <li>Enregister l'image finale sous Siril.</li>
-                                    <li>Exportation en TIFF, PNG ou JPEG avec Gimp.</li>
+                                    <li>Contrôle de la dynamique et des éventuelles saturations.</li>
+                                    <li>Enregistrer le projet de traitement.</li>
+                                    <li>Exporter l'image finale en TIFF, PNG ou JPEG avec GIMP selon l'utilisation.</li>
+                                    <li>Conserver séparément le FITS scientifique original.</li>
                                 </ul>
+                                <p>
+                                    <strong>Précaution :</strong>
+                                    identifier clairement les fichiers traités et les distinguer des données scientifiques originales.
+                                </p>
                             </div>
                         </details>
                     </td>
-                    <td class="workflow-software">Siril/GIMP</td>
-                    <td class="workflow-objective">Finaliser et archiver le traitement.</td>
+                    <td class="workflow-software">Siril / GIMP</td>
+                    <td class="workflow-objective">Finaliser, exporter et archiver le traitement.</td>
                 </tr>
 
             </tbody>
