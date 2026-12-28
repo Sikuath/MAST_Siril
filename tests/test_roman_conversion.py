@@ -264,7 +264,7 @@ class RomanConversionTests(unittest.TestCase):
             }
             response = BytesIO(content)
             response.headers = {"Content-Length": str(len(content))}
-            with patch("core.mast.urllib.request.urlopen", return_value=response):
+            with patch("core.mast._open_product", return_value=response):
                 job = DownloadJob([product], folder, "NGC300")
                 job.run()
             state = job.snapshot()
@@ -274,7 +274,7 @@ class RomanConversionTests(unittest.TestCase):
             destination = job.destination(product)
             self.assertTrue((destination / "image_cal.asdf").exists())
             self.assertTrue((destination / "image_cal.fits").exists())
-            with patch("core.mast.urllib.request.urlopen") as urlopen:
+            with patch("core.mast._open_product") as urlopen:
                 retry = DownloadJob([product], folder, "NGC300")
                 retry.run()
             self.assertEqual(retry.snapshot()["errors"], [])
@@ -296,7 +296,7 @@ class RomanConversionTests(unittest.TestCase):
             response = BytesIO(content)
             response.headers = {"Content-Length": str(len(content))}
             with (
-                patch("core.mast.urllib.request.urlopen", return_value=response),
+                patch("core.mast._open_product", return_value=response),
                 patch("telescope.ROMAN.convert_ROMAN._fits_wcs", side_effect=ValueError("WCS invalide")),
             ):
                 job = DownloadJob([product], folder, "NGC300")

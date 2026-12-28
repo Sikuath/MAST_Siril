@@ -155,7 +155,7 @@ def render_mast_search_status():
                 text=f"Traitement MAST : {percent:.1f} %",
             )
         else:
-            st.info("MAST prépare les résultats de la recherche.")
+            st.info("Préparation des résultats de la recherche.")
             st.html(
                 '<progress aria-label="Traitement MAST en cours" '
                 'style="width: 100%"></progress>'

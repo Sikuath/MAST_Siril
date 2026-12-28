@@ -1,11 +1,18 @@
 import tempfile
 import unittest
+import urllib.request
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
 from core.dictionary import product_quality_score, product_type_score
-from core.mast import download_product, prepare_science_image_product, roman_primary_product
+from core.mast import (
+    _RomanDownloadRedirectHandler,
+    _open_product,
+    download_product,
+    prepare_science_image_product,
+    roman_primary_product,
+)
 from telescope.ROMAN import download_ROMAN
 
 
@@ -64,11 +71,11 @@ class RomanRulesTests(unittest.TestCase):
         response = BytesIO(content)
         response.headers = {"Content-Length": str(len(content))}
         with tempfile.TemporaryDirectory() as folder:
-            with patch("core.mast.urllib.request.urlopen", return_value=response):
+            with patch("core.mast._open_product", return_value=response):
                 status, path = download_product(product, Path(folder))
             self.assertEqual(status, "Téléchargé")
             self.assertEqual(path.read_bytes(), content)
-            with patch("core.mast.urllib.request.urlopen") as urlopen:
+            with patch("core.mast._open_product") as urlopen:
                 status, _ = download_product(product, Path(folder))
             self.assertEqual(status, "Déjà présent")
             urlopen.assert_not_called()
@@ -87,7 +94,7 @@ class RomanRulesTests(unittest.TestCase):
         response = BytesIO(content)
         response.headers = {"Content-Length": str(len(content))}
         with tempfile.TemporaryDirectory() as folder:
-            with patch("core.mast.urllib.request.urlopen", return_value=response):
+            with patch("core.mast._open_product", return_value=response):
                 with self.assertRaisesRegex(RuntimeError, "signature ASDF"):
                     download_product(product, Path(folder))
             self.assertEqual(list(Path(folder).iterdir()), [])
@@ -135,13 +142,13 @@ class RomanRulesTests(unittest.TestCase):
             response = BytesIO(b"#")
             response.status = 206
             response.headers = {"Content-Range": f"bytes 0-0/{len(content)}"}
-            with patch("core.mast.urllib.request.urlopen", return_value=response):
+            with patch("core.mast._open_product", return_value=response):
                 status, _ = download_product(product, Path(folder))
             self.assertEqual(status, "Déjà présent")
             response = BytesIO(b"#")
             response.status = 206
             response.headers = {"Content-Range": f"bytes 0-0/{len(content) + 10}"}
-            with patch("core.mast.urllib.request.urlopen", return_value=response):
+            with patch("core.mast._open_product", return_value=response):
                 with self.assertRaisesRegex(RuntimeError, "Taille incomplète"):
                     download_product(product, Path(folder))
             self.assertTrue(path.exists())
@@ -159,12 +166,46 @@ class RomanRulesTests(unittest.TestCase):
         download_response.headers = {"Content-Length": str(len(content))}
         with tempfile.TemporaryDirectory() as folder:
             with patch(
-                "core.mast.urllib.request.urlopen",
+                "core.mast._open_product",
                 side_effect=[size_response, download_response],
             ):
                 with self.assertRaisesRegex(RuntimeError, "Taille incomplète"):
                     download_product(product, Path(folder))
             self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_s3_redirect_omits_default_port_but_preserves_range(self):
+        request = urllib.request.Request(
+            "https://mast.stsci.edu/api/v0.1/Download/file",
+            headers={"Range": "bytes=123-"},
+        )
+        handler = _RomanDownloadRedirectHandler()
+        signed_url = "https://roman.s3.us-east-1.amazonaws.com:443/file?signature=value"
+        redirected = handler.redirect_request(request, None, 302, "", {}, signed_url)
+        self.assertEqual(redirected.get_header("Host"), "roman.s3.us-east-1.amazonaws.com")
+        self.assertEqual(redirected.get_header("Range"), "bytes=123-")
+        self.assertEqual(redirected.full_url, signed_url)
+
+        for url in (
+            "https://roman.s3.us-east-1.amazonaws.com:8443/file",
+            "https://other.example.com:443/file",
+            "https://roman.s3.us-east-1.amazonaws.com/file",
+        ):
+            with self.subTest(url=url):
+                redirected = handler.redirect_request(request, None, 302, "", {}, url)
+                self.assertIsNone(redirected.get_header("Host"))
+
+    def test_redirect_handler_is_used_only_for_roman_products(self):
+        request = urllib.request.Request("https://mast.stsci.edu/file")
+        with (
+            patch("core.mast.urllib.request.build_opener") as build_opener,
+            patch("core.mast.urllib.request.urlopen") as urlopen,
+        ):
+            _open_product(request, "mast:ROMAN/product/r_cal.asdf")
+            self.assertIsInstance(build_opener.call_args.args[0], _RomanDownloadRedirectHandler)
+            build_opener.return_value.open.assert_called_once_with(request, timeout=300)
+            urlopen.assert_not_called()
+            _open_product(request, "mast:JWST/product/image.fits")
+            urlopen.assert_called_once_with(request, timeout=300)
 
 
 if __name__ == "__main__":

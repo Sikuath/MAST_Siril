@@ -732,6 +732,31 @@ def validate_product(path, filename, expected_size=None, cancellation=None):
         cancellation.check()
 
 
+class _RomanDownloadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        parsed = urllib.parse.urlsplit(newurl)
+        hostname = parsed.hostname or ""
+        if (
+            redirected is not None
+            and parsed.scheme == "https"
+            and parsed.port == 443
+            and ".s3." in hostname
+            and hostname.endswith(".amazonaws.com")
+        ):
+            # S3 signs the host without the default HTTPS port.
+            redirected.add_unredirected_header("Host", hostname)
+        return redirected
+
+
+def _open_product(request, data_uri):
+    if str(data_uri).lower().startswith("mast:roman/product/"):
+        return urllib.request.build_opener(_RomanDownloadRedirectHandler()).open(
+            request, timeout=300
+        )
+    return urllib.request.urlopen(request, timeout=300)
+
+
 def remote_product_size(data_uri, cancellation=None):
     request = urllib.request.Request(
         f"{MAST_DOWNLOAD}?uri={urllib.parse.quote(data_uri, safe='')}",
@@ -739,7 +764,7 @@ def remote_product_size(data_uri, cancellation=None):
     )
     if cancellation:
         cancellation.check()
-    with urllib.request.urlopen(request, timeout=300) as response:
+    with _open_product(request, data_uri) as response:
         if cancellation:
             cancellation.attach_response(response)
         try:
@@ -831,7 +856,7 @@ def _fetch_product(
         headers=headers,
     )
     try:
-        with urllib.request.urlopen(request, timeout=300) as response:
+        with _open_product(request, data_uri) as response:
             if cancellation:
                 cancellation.attach_response(response)
             try:
