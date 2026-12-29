@@ -227,7 +227,7 @@ def mast_request(
         "page": 1,
     }
     if progress_callback:
-        payload["timeout"] = 2
+        payload["timeout"] = 20
     deadline = time.monotonic() + total_timeout
     records = []
     total_pages = None
@@ -363,17 +363,26 @@ def search_observations(
     cancellation=None,
     page_callback=None,
     progress_callback=None,
+    mission="Toutes"
 ):
     filters = [
-        {
-            "paramName": "dataproduct_type",
-            "values": ["image"],
-        },
-        {
-            "paramName": "calib_level",
-            "values": [2, 3],
-        },
-    ]
+    {"paramName": "dataproduct_type", "values": ["image"]},
+    {"paramName": "calib_level", "values": [2, 3]},
+]
+
+# Filtrage serveur lorsque la mission possède
+# une correspondance MAST vérifiée.
+    collections = None
+    if mission != "Toutes":
+        collection_key = telescope_key(mission)
+        collections = MISSION_COLLECTIONS.get(collection_key)
+
+    if collections:
+        filters.append({
+            "paramName": "obs_collection",
+            "values": list(collections),
+            "separator": ";",
+        })
 
     return mast_request(
         "Mast.Caom.Filtered.Position",
