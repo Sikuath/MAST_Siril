@@ -116,14 +116,9 @@ def run_mast_search(job):
             cancellation=cancellation,
             page_callback=update_counts,
             progress_callback=update_progress,
-             mission=job["mission"],
+            mission=job["mission"],
         )
-        collections = sorted({
-            str(obs.get("obs_collection", "")).strip()
-            for obs in observations
-        })
-
-        print("Collections MAST :", collections)
+        
         cancellation.check()
         observations = [
             obs for obs in observations

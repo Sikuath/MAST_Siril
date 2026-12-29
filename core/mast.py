@@ -365,6 +365,22 @@ def search_observations(
     progress_callback=None,
     mission="Toutes"
 ):
+    columns = (
+    "obsid,"
+    "obs_id,"
+    "obs_collection,"
+    "instrument_name,"
+    "filters,"
+    "t_min,"
+    "t_max,"
+    "t_exptime,"
+    "dataproduct_type,"
+    "calib_level,"
+    "s_region,"
+    "jpegURL,"
+    "target_name"
+)
+
     filters = [
     {"paramName": "dataproduct_type", "values": ["image"]},
     {"paramName": "calib_level", "values": [2, 3]},
@@ -387,7 +403,7 @@ def search_observations(
     return mast_request(
         "Mast.Caom.Filtered.Position",
         {
-            "columns": "*",
+            "columns": columns,
             "filters": filters,
             "position": f"{ra}, {dec}, {radius}",
         },
