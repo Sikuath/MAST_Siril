@@ -140,13 +140,24 @@ def _mast_request_page(payload, timeout, cancellation):
     try:
         if cancellation:
             cancellation.check()
+        t_open = time.perf_counter()
+
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            open_time = time.perf_counter() - t_open
+
             if cancellation:
                 cancellation.check()
+
+            t_read = time.perf_counter()
             body = response.read()
+            read_time = time.perf_counter() - t_read
+
             content_type = response.headers.get("Content-Type", "").lower()
+            content_length = response.headers.get("Content-Length", "inconnu")
+            http_status = response.status
         if cancellation:
             cancellation.check()
+        t_decode = time.perf_counter()
         if "xml" in content_type or body.lstrip().startswith(b"<?xml"):
             root = ET.fromstring(body)
             resolved = []
@@ -160,6 +171,18 @@ def _mast_request_page(payload, timeout, cancellation):
             result = resolved
         else:
             result = json.loads(body.decode("utf-8"))
+        decode_time = time.perf_counter() - t_decode
+
+        print(
+            f"\n--- RÉPONSE HTTP MAST ---\n"
+            f"Statut HTTP : {http_status}\n"
+            f"Content-Length : {content_length}\n"
+            f"Taille reçue : {len(body):,} octets\n"
+            f"Attente réponse HTTP : {open_time:.2f} s\n"
+            f"Temps réception : {read_time:.2f} s\n"
+            f"Temps décodage : {decode_time:.2f} s\n"
+            f"------------------------"
+        )
         if cancellation:
             cancellation.check()
     except MastRequestCancelled:
@@ -234,6 +257,28 @@ def mast_request(
     total_pages = None
     total_rows = None
 
+    # Statistiques temporaires de diagnostic
+    t_start = time.perf_counter()
+    request_count = 0
+    executing_count = 0
+    http_time = 0.0
+    sleep_time = 0.0
+    page_count = 0
+
+    def log_stats():
+        elapsed = time.perf_counter() - t_start
+        print(
+            f"\n--- DIAGNOSTIC MAST ---\n"
+            f"Requêtes HTTP : {request_count}\n"
+            f"Réponses EXECUTING : {executing_count}\n"
+            f"Temps cumulé des requêtes HTTP : {http_time:.2f} s\n"
+            f"Temps cumulé des pauses : {sleep_time:.2f} s\n"
+            f"Pages reçues : {page_count}\n"
+            f"Observations reçues : {len(records)}\n"
+            f"Durée totale : {elapsed:.2f} s\n"
+            f"----------------------"
+        )
+
     while True:
         if cancellation:
             cancellation.check()
@@ -242,14 +287,21 @@ def mast_request(
             raise RuntimeError(
                 f"La recherche MAST a dépassé le délai de {total_timeout} secondes."
             )
+        t_request = time.perf_counter()
+        request_count += 1
+
         result = _cancellable_mast_request_page(
             payload, min(request_timeout, remaining), cancellation
         )
+
+        http_time += time.perf_counter() - t_request
         if isinstance(result, list):
+            page_count += 1
             if payload["page"] != 1:
                 raise RuntimeError("Pagination MAST inattendue.")
             if page_callback:
                 page_callback(result)
+            log_stats()
             return result
         if not isinstance(result, dict):
             raise RuntimeError("Réponse MAST inattendue.")
@@ -258,6 +310,7 @@ def mast_request(
         if status == "ERROR":
             raise RuntimeError(result.get("msg") or "Erreur retournée par MAST.")
         if status == "EXECUTING":
+            executing_count += 1
             percent_complete = result.get("percent complete")
 
             if progress_callback and percent_complete is not None:
@@ -274,10 +327,14 @@ def mast_request(
                 raise RuntimeError(
                     f"La recherche MAST a dépassé le délai de {total_timeout} secondes."
                 )
+            t_sleep = time.perf_counter()
+
             if cancellation:
                 cancellation.wait(min(1, remaining))
             else:
                 time.sleep(min(1, remaining))
+
+            sleep_time += time.perf_counter() - t_sleep
             continue
         if status not in (None, "", "COMPLETE"):
             raise RuntimeError(f"État de réponse MAST inattendu : {status}.")
@@ -285,6 +342,7 @@ def mast_request(
         page_records = result.get("data")
         if not isinstance(page_records, list):
             raise RuntimeError("Réponse MAST inattendue : données absentes ou invalides.")
+        page_count += 1
         paging = result.get("paging")
         if paging is None:
             if total_pages is not None:
@@ -292,6 +350,7 @@ def mast_request(
             records.extend(page_records)
             if page_callback:
                 page_callback(page_records)
+            log_stats()
             return records
         if not isinstance(paging, dict):
             raise RuntimeError("Pagination MAST invalide.")
@@ -318,6 +377,7 @@ def mast_request(
                 raise RuntimeError("Résultats MAST incomplets : pagination incohérente.")
             if page_callback:
                 page_callback(page_records)
+            log_stats()
             return records
         if page_callback:
             page_callback(page_records)
