@@ -89,7 +89,7 @@ FILE_TYPE_SCORES = {
 MISSION_ALIASES = {
     "JWST": ("JWST",),
     "Roman": ("ROMAN", "NANCY GRACE ROMAN"),
-    "HST": ("HST", "HUBBLE"),
+    "HST": ("HST", "HUBBLE", "HLA"),
     "Euclid": ("EUCLID",),
     "Spitzer": ("SPITZER",),
     "GALEX": ("GALEX",),
@@ -98,8 +98,18 @@ MISSION_ALIASES = {
     "Chandra": ("CHANDRA",),
     "XMM": ("XMM",),
     "FUSE": ("FUSE",),
+    "PS1": ("PS1", "PANSTARRS"),
+    "SDSS": ("SDSS",),
 }
-
+# Collections MAST vérifiées pour le filtrage serveur.
+MISSION_COLLECTIONS = {
+    "HST": ("HST", "HLA"),
+    "JWST": ("JWST",),
+    "Roman": ("ROMAN",),
+    "PS1": ("PS1",),
+    "SDSS": ("SDSS",),
+    
+}
 
 def telescope_key(value):
     collection = str(value or "").strip().upper()

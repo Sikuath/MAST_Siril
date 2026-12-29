@@ -12,6 +12,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 from core.dictionary import (
+    MISSION_COLLECTIONS,
     instrument_score,
     is_imaging_product,
     product_quality_score,
@@ -123,7 +124,7 @@ class MastRequestCancellation:
         if self._event.wait(seconds):
             raise MastRequestCancelled("Recherche MAST annulée.")
 
-def _mast_request_page(payload, timeout, cancellation):
+def _mast_request_page(payload, timeout, cancellation, diagnostic_log=None):
     request = urllib.request.Request(
         MAST_API,
         data=urllib.parse.urlencode(
@@ -139,13 +140,24 @@ def _mast_request_page(payload, timeout, cancellation):
     try:
         if cancellation:
             cancellation.check()
+        t_open = time.perf_counter()
+
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            open_time = time.perf_counter() - t_open
+
             if cancellation:
                 cancellation.check()
+
+            t_read = time.perf_counter()
             body = response.read()
+            read_time = time.perf_counter() - t_read
+
             content_type = response.headers.get("Content-Type", "").lower()
+            content_length = response.headers.get("Content-Length", "inconnu")
+            http_status = response.status
         if cancellation:
             cancellation.check()
+        t_decode = time.perf_counter()
         if "xml" in content_type or body.lstrip().startswith(b"<?xml"):
             root = ET.fromstring(body)
             resolved = []
@@ -159,6 +171,17 @@ def _mast_request_page(payload, timeout, cancellation):
             result = resolved
         else:
             result = json.loads(body.decode("utf-8"))
+        decode_time = time.perf_counter() - t_decode
+
+        if diagnostic_log:
+            diagnostic_log.info(
+                f"Réponse HTTP {http_status} | "
+                f"Content-Length : {content_length} | "
+                f"Reçu : {len(body):,} octets | "
+                f"Attente : {open_time:.2f} s | "
+                f"Réception : {read_time:.2f} s | "
+                f"Décodage : {decode_time:.2f} s"
+            )
         if cancellation:
             cancellation.check()
     except MastRequestCancelled:
@@ -189,12 +212,35 @@ def _mast_request_page(payload, timeout, cancellation):
     return result
 
 
-def _cancellable_mast_request_page(payload, timeout, cancellation):
+def _cancellable_mast_request_page(
+    payload, timeout, cancellation, diagnostic_log=None
+):
     if cancellation is None:
-        return _mast_request_page(payload, timeout, None)
+        return _mast_request_page(
+            payload, timeout, None, diagnostic_log
+        )
 
     cancellation.check()
     future = Future()
+
+    def request_page():
+        try:
+            future.set_result(
+                _mast_request_page(
+                    payload, timeout, cancellation, diagnostic_log
+                )
+            )
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    # urllib peut rester bloqué avant de fournir une réponse à fermer.
+    threading.Thread(target=request_page, daemon=True).start()
+
+    while not future.done():
+        cancellation.wait(0.1)
+
+    cancellation.check()
+    return future.result()
 
     def request_page():
         try:
@@ -218,20 +264,44 @@ def mast_request(
     progress_callback=None,
     request_timeout=500,
     total_timeout=600,
+    diagnostic_log=None,
 ):
     payload = {
         "service": service,
         "params": params,
         "format": "json",
-        "pagesize": 2000,
+        "pagesize": 5000,
         "page": 1,
     }
     if progress_callback:
-        payload["timeout"] = 2
+        payload["timeout"] = 20
     deadline = time.monotonic() + total_timeout
     records = []
     total_pages = None
     total_rows = None
+
+    # Statistiques temporaires de diagnostic
+    t_start = time.perf_counter()
+    request_count = 0
+    executing_count = 0
+    http_time = 0.0
+    sleep_time = 0.0
+    page_count = 0
+
+    def log_stats():
+        elapsed = time.perf_counter() - t_start
+
+        if diagnostic_log:
+            diagnostic_log.success(
+                f"MAST terminé | "
+                f"Requêtes HTTP : {request_count} | "
+                f"EXECUTING : {executing_count} | "
+                f"Temps HTTP : {http_time:.2f} s | "
+                f"Pauses : {sleep_time:.2f} s | "
+                f"Pages : {page_count} | "
+                f"Observations : {len(records)} | "
+                f"Durée : {elapsed:.2f} s"
+            )
 
     while True:
         if cancellation:
@@ -241,14 +311,24 @@ def mast_request(
             raise RuntimeError(
                 f"La recherche MAST a dépassé le délai de {total_timeout} secondes."
             )
+        t_request = time.perf_counter()
+        request_count += 1
+
         result = _cancellable_mast_request_page(
-            payload, min(request_timeout, remaining), cancellation
+            payload,
+            min(request_timeout, remaining),
+            cancellation,
+            diagnostic_log,
         )
+
+        http_time += time.perf_counter() - t_request
         if isinstance(result, list):
+            page_count += 1
             if payload["page"] != 1:
                 raise RuntimeError("Pagination MAST inattendue.")
             if page_callback:
                 page_callback(result)
+            log_stats()
             return result
         if not isinstance(result, dict):
             raise RuntimeError("Réponse MAST inattendue.")
@@ -257,6 +337,7 @@ def mast_request(
         if status == "ERROR":
             raise RuntimeError(result.get("msg") or "Erreur retournée par MAST.")
         if status == "EXECUTING":
+            executing_count += 1
             percent_complete = result.get("percent complete")
 
             if progress_callback and percent_complete is not None:
@@ -273,10 +354,14 @@ def mast_request(
                 raise RuntimeError(
                     f"La recherche MAST a dépassé le délai de {total_timeout} secondes."
                 )
+            t_sleep = time.perf_counter()
+
             if cancellation:
                 cancellation.wait(min(1, remaining))
             else:
                 time.sleep(min(1, remaining))
+
+            sleep_time += time.perf_counter() - t_sleep
             continue
         if status not in (None, "", "COMPLETE"):
             raise RuntimeError(f"État de réponse MAST inattendu : {status}.")
@@ -284,6 +369,7 @@ def mast_request(
         page_records = result.get("data")
         if not isinstance(page_records, list):
             raise RuntimeError("Réponse MAST inattendue : données absentes ou invalides.")
+        page_count += 1
         paging = result.get("paging")
         if paging is None:
             if total_pages is not None:
@@ -291,6 +377,7 @@ def mast_request(
             records.extend(page_records)
             if page_callback:
                 page_callback(page_records)
+            log_stats()
             return records
         if not isinstance(paging, dict):
             raise RuntimeError("Pagination MAST invalide.")
@@ -317,17 +404,19 @@ def mast_request(
                 raise RuntimeError("Résultats MAST incomplets : pagination incohérente.")
             if page_callback:
                 page_callback(page_records)
+            log_stats()
             return records
         if page_callback:
             page_callback(page_records)
         payload["page"] += 1
 
 
-def resolve_target(target, cancellation=None):
+def resolve_target(target, cancellation=None, diagnostic_log=None):
     result = mast_request(
         "Mast.Name.Lookup",
         {"input": target},
         cancellation=cancellation,
+        diagnostic_log=diagnostic_log,
     )
     if not result:
         raise ValueError(f"Cible inconnue dans MAST : {target}")
@@ -341,12 +430,18 @@ def resolve_target(target, cancellation=None):
     )
 
 
-def resolve_target_or_coordinates(target, cancellation=None):
+def resolve_target_or_coordinates(
+    target, cancellation=None, diagnostic_log=None
+):
     target = target.strip()
     if not target:
         raise ValueError("Saisissez un nom de cible ou des coordonnées.")
     if "," not in target:
-        return resolve_target(target, cancellation=cancellation)
+        return resolve_target(
+            target,
+            cancellation=cancellation,
+            diagnostic_log=diagnostic_log,
+        )
     parts = target.split(",")
     if len(parts) != 2:
         raise ValueError("Coordonnées attendues sous la forme RA, DEC.")
@@ -363,28 +458,55 @@ def search_observations(
     cancellation=None,
     page_callback=None,
     progress_callback=None,
+    mission="Toutes",
+    diagnostic_log=None,
 ):
+    columns = (
+    "obsid,"
+    "obs_id,"
+    "obs_collection,"
+    "instrument_name,"
+    "filters,"
+    "t_min,"
+    "t_max,"
+    "t_exptime,"
+    "dataproduct_type,"
+    "calib_level,"
+    "s_region,"
+    "jpegURL,"
+    "target_name"
+)
+
     filters = [
-        {
-            "paramName": "dataproduct_type",
-            "values": ["image"],
-        },
-        {
-            "paramName": "calib_level",
-            "values": [2, 3],
-        },
-    ]
+    {"paramName": "dataproduct_type", "values": ["image"]},
+    {"paramName": "calib_level", "values": [2, 3]},
+]
+
+# Filtrage serveur lorsque la mission possède
+# une correspondance MAST vérifiée.
+    collections = None
+    if mission != "Toutes":
+        collection_key = telescope_key(mission)
+        collections = MISSION_COLLECTIONS.get(collection_key)
+
+    if collections:
+        filters.append({
+            "paramName": "obs_collection",
+            "values": list(collections),
+            "separator": ";",
+        })
 
     return mast_request(
         "Mast.Caom.Filtered.Position",
         {
-            "columns": "*",
+            "columns": columns,
             "filters": filters,
             "position": f"{ra}, {dec}, {radius}",
         },
         cancellation=cancellation,
         page_callback=page_callback,
         progress_callback=progress_callback,
+        diagnostic_log=diagnostic_log,
     )
 
 
