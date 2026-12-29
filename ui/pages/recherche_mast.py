@@ -118,7 +118,6 @@ def run_mast_search(job):
             progress_callback=update_progress,
             mission=job["mission"],
         )
-        
         cancellation.check()
         observations = [
             obs for obs in observations
