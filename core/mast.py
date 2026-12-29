@@ -124,7 +124,7 @@ class MastRequestCancellation:
         if self._event.wait(seconds):
             raise MastRequestCancelled("Recherche MAST annulée.")
 
-def _mast_request_page(payload, timeout, cancellation):
+def _mast_request_page(payload, timeout, cancellation, diagnostic_log=None):
     request = urllib.request.Request(
         MAST_API,
         data=urllib.parse.urlencode(
@@ -173,16 +173,15 @@ def _mast_request_page(payload, timeout, cancellation):
             result = json.loads(body.decode("utf-8"))
         decode_time = time.perf_counter() - t_decode
 
-        print(
-            f"\n--- RÉPONSE HTTP MAST ---\n"
-            f"Statut HTTP : {http_status}\n"
-            f"Content-Length : {content_length}\n"
-            f"Taille reçue : {len(body):,} octets\n"
-            f"Attente réponse HTTP : {open_time:.2f} s\n"
-            f"Temps réception : {read_time:.2f} s\n"
-            f"Temps décodage : {decode_time:.2f} s\n"
-            f"------------------------"
-        )
+        if diagnostic_log:
+            diagnostic_log.info(
+                f"Réponse HTTP {http_status} | "
+                f"Content-Length : {content_length} | "
+                f"Reçu : {len(body):,} octets | "
+                f"Attente : {open_time:.2f} s | "
+                f"Réception : {read_time:.2f} s | "
+                f"Décodage : {decode_time:.2f} s"
+            )
         if cancellation:
             cancellation.check()
     except MastRequestCancelled:
@@ -213,12 +212,35 @@ def _mast_request_page(payload, timeout, cancellation):
     return result
 
 
-def _cancellable_mast_request_page(payload, timeout, cancellation):
+def _cancellable_mast_request_page(
+    payload, timeout, cancellation, diagnostic_log=None
+):
     if cancellation is None:
-        return _mast_request_page(payload, timeout, None)
+        return _mast_request_page(
+            payload, timeout, None, diagnostic_log
+        )
 
     cancellation.check()
     future = Future()
+
+    def request_page():
+        try:
+            future.set_result(
+                _mast_request_page(
+                    payload, timeout, cancellation, diagnostic_log
+                )
+            )
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    # urllib peut rester bloqué avant de fournir une réponse à fermer.
+    threading.Thread(target=request_page, daemon=True).start()
+
+    while not future.done():
+        cancellation.wait(0.1)
+
+    cancellation.check()
+    return future.result()
 
     def request_page():
         try:
@@ -242,6 +264,7 @@ def mast_request(
     progress_callback=None,
     request_timeout=500,
     total_timeout=600,
+    diagnostic_log=None,
 ):
     payload = {
         "service": service,
@@ -267,17 +290,18 @@ def mast_request(
 
     def log_stats():
         elapsed = time.perf_counter() - t_start
-        print(
-            f"\n--- DIAGNOSTIC MAST ---\n"
-            f"Requêtes HTTP : {request_count}\n"
-            f"Réponses EXECUTING : {executing_count}\n"
-            f"Temps cumulé des requêtes HTTP : {http_time:.2f} s\n"
-            f"Temps cumulé des pauses : {sleep_time:.2f} s\n"
-            f"Pages reçues : {page_count}\n"
-            f"Observations reçues : {len(records)}\n"
-            f"Durée totale : {elapsed:.2f} s\n"
-            f"----------------------"
-        )
+
+        if diagnostic_log:
+            diagnostic_log.success(
+                f"MAST terminé | "
+                f"Requêtes HTTP : {request_count} | "
+                f"EXECUTING : {executing_count} | "
+                f"Temps HTTP : {http_time:.2f} s | "
+                f"Pauses : {sleep_time:.2f} s | "
+                f"Pages : {page_count} | "
+                f"Observations : {len(records)} | "
+                f"Durée : {elapsed:.2f} s"
+            )
 
     while True:
         if cancellation:
@@ -291,7 +315,10 @@ def mast_request(
         request_count += 1
 
         result = _cancellable_mast_request_page(
-            payload, min(request_timeout, remaining), cancellation
+            payload,
+            min(request_timeout, remaining),
+            cancellation,
+            diagnostic_log,
         )
 
         http_time += time.perf_counter() - t_request
@@ -384,11 +411,12 @@ def mast_request(
         payload["page"] += 1
 
 
-def resolve_target(target, cancellation=None):
+def resolve_target(target, cancellation=None, diagnostic_log=None):
     result = mast_request(
         "Mast.Name.Lookup",
         {"input": target},
         cancellation=cancellation,
+        diagnostic_log=diagnostic_log,
     )
     if not result:
         raise ValueError(f"Cible inconnue dans MAST : {target}")
@@ -402,12 +430,18 @@ def resolve_target(target, cancellation=None):
     )
 
 
-def resolve_target_or_coordinates(target, cancellation=None):
+def resolve_target_or_coordinates(
+    target, cancellation=None, diagnostic_log=None
+):
     target = target.strip()
     if not target:
         raise ValueError("Saisissez un nom de cible ou des coordonnées.")
     if "," not in target:
-        return resolve_target(target, cancellation=cancellation)
+        return resolve_target(
+            target,
+            cancellation=cancellation,
+            diagnostic_log=diagnostic_log,
+        )
     parts = target.split(",")
     if len(parts) != 2:
         raise ValueError("Coordonnées attendues sous la forme RA, DEC.")
@@ -424,7 +458,8 @@ def search_observations(
     cancellation=None,
     page_callback=None,
     progress_callback=None,
-    mission="Toutes"
+    mission="Toutes",
+    diagnostic_log=None,
 ):
     columns = (
     "obsid,"
@@ -471,6 +506,7 @@ def search_observations(
         cancellation=cancellation,
         page_callback=page_callback,
         progress_callback=progress_callback,
+        diagnostic_log=diagnostic_log,
     )
 
 

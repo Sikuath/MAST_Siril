@@ -51,6 +51,7 @@ from core.mast_cache import (
 )
 from core.product_selection import select_jwst_products
 from core.siril import get_data_directory
+from core.diagnostics import DiagnosticLog
 from telescope.JWST.download_JWST import exposure_identifiers
 
 
@@ -93,6 +94,9 @@ def save_observation_selections(generation):
 
 def run_mast_search(job):
     cancellation = job["cancellation"]
+    diagnostic_log = job["diagnostic_log"]
+    diagnostic_log.info(f"Démarrage de la recherche MAST : {job['target']}")
+    diagnostic_log.info(f"Mission : {job['mission']} | Rayon : {job['radius']}°")
 
     def update_progress(percent):
         job["mast_progress"] = percent
@@ -108,7 +112,9 @@ def run_mast_search(job):
 
     try:
         ra, dec, canonical = resolve_target_or_coordinates(
-            job["target"], cancellation=cancellation
+            job["target"],
+            cancellation=cancellation,
+            diagnostic_log=diagnostic_log,
         )
         t_search = perf_counter()
         observations = search_observations(
@@ -119,6 +125,7 @@ def run_mast_search(job):
             page_callback=update_counts,
             progress_callback=update_progress,
             mission=job["mission"],
+            diagnostic_log=diagnostic_log,
         )
         t_received = perf_counter()
         cancellation.check()
@@ -131,25 +138,84 @@ def run_mast_search(job):
         observations.sort(key=observation_instrument_score, reverse=True)
         t_sorted = perf_counter()
 
-        print(f"MAST : {t_received - t_search:.2f} s")
-        print(f"Filtrage : {t_filtered - t_received:.2f} s")
-        print(f"Tri : {t_sorted - t_filtered:.2f} s")
-        print(f"Observations conservées : {len(observations)}")
+        diagnostic_log.info(f"Recherche MAST : {t_received - t_search:.2f} s")
+        diagnostic_log.info(f"Filtrage : {t_filtered - t_received:.2f} s")
+        diagnostic_log.info(f"Tri : {t_sorted - t_filtered:.2f} s")
+        diagnostic_log.success(
+            f"Recherche terminée : {len(observations)} observations conservées."
+        )
         cancellation.check()
         job["result"] = {
             "canonical": canonical,
             "observations": observations,
         }
         job["status"] = "completed"
-    except MastRequestCancelled:
+    except MastRequestCancelled:        
+        diagnostic_log.info("Recherche MAST annulée.")
         job["status"] = "cancelled"
     except (ValueError, RuntimeError) as exc:
+        diagnostic_log.error(f"Erreur lors de la recherche MAST : {exc}")
         job["error"] = str(exc)
         job["status"] = "error"
 
 
 @st.fragment(run_every="1s")
 
+def render_mast_diagnostics(diagnostic_log=None, expanded=False):
+    """Affiche la console Matrix et conserve son historique."""
+
+    if diagnostic_log is not None:
+        diagnostic_log.drain()
+        history = diagnostic_log.get_history()
+        st.session_state["mast_diagnostic_history"] = history
+    else:
+        history = st.session_state.get("mast_diagnostic_history", [])
+
+    if not history:
+        return
+
+    colors = {
+        "INFO": "#55ccff",
+        "SUCCESS": "#00ff66",
+        "WARNING": "#ffcc00",
+        "ERROR": "#ff4444",
+    }
+
+    lines = []
+
+    for event in history:
+        timestamp = html.escape(event["timestamp"])
+        level = html.escape(event["level"])
+        message = html.escape(event["message"])
+        color = colors.get(level, "#cccccc")
+
+        lines.append(
+            f'<div style="margin-bottom:3px;">'
+            f'<span style="color:#777;">[{timestamp}]</span> '
+            f'<span style="color:{color};font-weight:bold;">[{level}]</span> '
+            f'<span style="color:#d0ffd0;">{message}</span>'
+            f'</div>'
+        )
+
+    with st.expander("🟢 Console Matrix — diagnostics", expanded=expanded):
+        st.markdown(
+            '<div style="'
+            'background:#050b08;'
+            'border:1px solid #164d2c;'
+            'border-radius:6px;'
+            'padding:12px;'
+            'height:280px;'
+            'overflow-y:auto;'
+            'font-family:monospace;'
+            'font-size:12px;'
+            'line-height:1.5;'
+            '">'
+            + "".join(lines)
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+
+@st.fragment(run_every="1s")
 def render_mast_search_status():
     job = st.session_state.get("mast_search_job")
     if not job:
@@ -158,41 +224,58 @@ def render_mast_search_status():
     if job["status"] == "running":
         if job["cancellation"].cancelled:
             st.info("Annulation de la recherche MAST en cours…")
-            return
-
-        percent = job.get("mast_progress")
-        if percent is not None:
-            st.progress(
-                int(percent),
-                text=f"Traitement MAST : {percent:.1f} %",
-            )
         else:
-            st.info("Préparation des résultats de la recherche.")
-            st.html(
-                '<progress aria-label="Traitement MAST en cours" '
-                'style="width: 100%"></progress>'
+            percent = job.get("mast_progress")
+
+            if percent is not None:
+                st.progress(
+                    int(percent),
+                    text=f"Traitement MAST : {percent:.1f} %",
+                )
+            else:
+                st.info("Préparation des résultats de la recherche.")
+                st.html(
+                    '<progress aria-label="Traitement MAST en cours" '
+                    'style="width: 100%"></progress>'
+                )
+
+            st.caption(
+                "Observations d'images de niveau 2 ou 3 reçues par télescope. "
+                "MAST les transmet par pages, après son calcul initial."
             )
-        st.caption(
-            "Observations d'images de niveau 2 ou 3 reçues par télescope. "
-            "MAST les transmet par pages, après son calcul initial."
-        )
-        counts = job["counts"]
-        st.dataframe(
-            pd.DataFrame(
-                [(telescope, count) for telescope, count in sorted(counts.items())],
-                columns=["Télescope", "Observations trouvées"],
-            ),
-            hide_index=True,
-            width=400,
-            height=150,
-        )
-        st.info("Recherche de la cible et des observations MAST. Patientez, la recherche peut prendre plusieurs minutes.")
-        if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
-            job["cancellation"].cancel()
-            st.rerun(scope="fragment")
+
+            counts = job["counts"]
+            st.dataframe(
+                pd.DataFrame(
+                    [(telescope, count) for telescope, count in sorted(counts.items())],
+                    columns=["Télescope", "Observations trouvées"],
+                ),
+                hide_index=True,
+                width=400,
+                height=150,
+            )
+
+            st.info(
+                "Recherche de la cible et des observations MAST. "
+                "Patientez, la recherche peut prendre plusieurs minutes."
+            )
+
+            if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
+                job["cancellation"].cancel()
+                st.rerun(scope="fragment")
+
+    # Actualisation de la console, que la recherche soit en cours ou terminée.
+    render_mast_diagnostics(
+        job["diagnostic_log"],
+        expanded=job["status"] == "running",
+    )
+
+    if job["status"] == "running":
         return
 
+    # Le journal a été récupéré avant la suppression du job.
     st.session_state.pop("mast_search_job", None)
+
     if job["status"] == "completed" and not job["cancellation"].cancelled:
         observations = job["result"]["observations"]
         st.session_state["observations"] = observations
@@ -205,12 +288,14 @@ def render_mast_search_status():
         st.session_state["selected_observation_ids"] = []
         st.session_state["mosaic_extension_ids"] = []
         st.session_state["preview_observation_index"] = 0
+
     elif job["status"] == "cancelled" or job["cancellation"].cancelled:
         st.session_state["mast_search_notice"] = "Recherche MAST annulée."
+
     else:
         st.session_state["mast_search_error"] = job["error"]
-    st.rerun()
 
+    st.rerun()
 
 def start_download(products, root, target, parallel=False):
     job = DownloadJob(
@@ -420,6 +505,7 @@ def render():
         search_button = st.form_submit_button("🔍 Rechercher dans MAST", type="primary")
 
     if search_button:
+        st.session_state["mast_diagnostic_history"] = []
         previous_job = st.session_state.get("mast_search_job")
         if previous_job:
             previous_job["cancellation"].cancel()
@@ -446,6 +532,7 @@ def render():
         st.session_state.pop("mast_search_notice", None)
         job = {
             "cancellation": MastRequestCancellation(),
+            "diagnostic_log": DiagnosticLog(),
             "counts": {},
             "download_root": download_root,
             "mast_progress": None,
@@ -459,6 +546,8 @@ def render():
 
     if st.session_state.get("mast_search_job"):
         render_mast_search_status()
+    else:
+        render_mast_diagnostics()
     search_error = st.session_state.pop("mast_search_error", None)
     if search_error:
         st.error(f"Erreur de recherche : {search_error}")
