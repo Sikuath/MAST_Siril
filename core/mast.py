@@ -12,6 +12,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 from core.dictionary import (
+    MISSION_COLLECTIONS,
     instrument_score,
     is_imaging_product,
     product_quality_score,
@@ -223,7 +224,7 @@ def mast_request(
         "service": service,
         "params": params,
         "format": "json",
-        "pagesize": 2000,
+        "pagesize": 5000,
         "page": 1,
     }
     if progress_callback:

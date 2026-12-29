@@ -1,3 +1,4 @@
+from time import perf_counter
 from collections import Counter
 from datetime import datetime, timedelta
 from functools import partial
@@ -109,6 +110,7 @@ def run_mast_search(job):
         ra, dec, canonical = resolve_target_or_coordinates(
             job["target"], cancellation=cancellation
         )
+        t_search = perf_counter()
         observations = search_observations(
             ra,
             dec,
@@ -118,13 +120,21 @@ def run_mast_search(job):
             progress_callback=update_progress,
             mission=job["mission"],
         )
+        t_received = perf_counter()
         cancellation.check()
         observations = [
             obs for obs in observations
             if mission_matches(obs, job["mission"])
             and is_science_image_observation(obs)
         ]
+        t_filtered = perf_counter()
         observations.sort(key=observation_instrument_score, reverse=True)
+        t_sorted = perf_counter()
+
+        print(f"MAST : {t_received - t_search:.2f} s")
+        print(f"Filtrage : {t_filtered - t_received:.2f} s")
+        print(f"Tri : {t_sorted - t_filtered:.2f} s")
+        print(f"Observations conservées : {len(observations)}")
         cancellation.check()
         job["result"] = {
             "canonical": canonical,
