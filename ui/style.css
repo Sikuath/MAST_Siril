@@ -302,9 +302,8 @@ small {
     font-size: 0.75rem;
 }
 
-.mosaic-terminal {
-    display: flex;
-    flex-direction: column-reverse;
+.mosaic-terminal,
+.mast-terminal {
     max-height: 340px;
     overflow: auto;
     background: linear-gradient(
@@ -321,16 +320,61 @@ small {
     backdrop-filter: blur(14px);
 }
 
-.mosaic-terminal pre,
-.mosaic-terminal [data-testid="stMarkdownPre"] {
-    margin: 0;
+.mosaic-terminal {
+    display: flex;
+    flex-direction: column-reverse;
+}
+
+.mast-terminal {
     padding: 1rem 1.15rem;
+}
+
+.mast-terminal-line {
+    margin-bottom: 3px;
+    overflow-wrap: anywhere;
+}
+
+.mast-terminal-line,
+.mast-terminal-message {
+    color: #8fffae !important;
+}
+
+.mast-terminal-time {
+    color: #78899b;
+}
+
+.mast-terminal-info {
+    color: #55ccff;
+}
+
+.mast-terminal-success {
+    color: #8fffae;
+}
+
+.mast-terminal-warning {
+    color: #ffcc55;
+}
+
+.mast-terminal-error {
+    color: #ff6666;
+}
+
+.mosaic-terminal pre,
+.mosaic-terminal [data-testid="stMarkdownPre"],
+.mast-terminal-line,
+.mast-terminal-message {
     color: #8fffae;
     font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
     font-size: 0.83rem;
     line-height: 1.55;
     overflow-wrap: anywhere;
     text-shadow: 0 0 8px rgba(92, 255, 139, 0.25);
+}
+
+.mosaic-terminal pre,
+.mosaic-terminal [data-testid="stMarkdownPre"] {
+    margin: 0;
+    padding: 1rem 1.15rem;
     white-space: pre-wrap;
 }
 

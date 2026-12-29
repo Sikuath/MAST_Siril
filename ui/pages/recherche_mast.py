@@ -226,40 +226,13 @@ def render_mast_search_status():
             st.info("Annulation de la recherche MAST en cours…")
         else:
             percent = job.get("mast_progress")
-
-            if percent is not None:
-                st.progress(
-                    int(percent),
-                    text=f"Traitement MAST : {percent:.1f} %",
-                )
-            else:
-                st.info("Préparation des résultats de la recherche.")
-                st.html(
-                    '<progress aria-label="Traitement MAST en cours" '
-                    'style="width: 100%"></progress>'
-                )
-
+            
             st.caption(
                 "Observations d'images de niveau 2 ou 3 reçues par télescope. "
                 "MAST les transmet par pages, après son calcul initial."
             )
 
-            counts = job["counts"]
-            st.dataframe(
-                pd.DataFrame(
-                    [(telescope, count) for telescope, count in sorted(counts.items())],
-                    columns=["Télescope", "Observations trouvées"],
-                ),
-                hide_index=True,
-                width=400,
-                height=150,
-            )
-
-            st.info(
-                "Recherche de la cible et des observations MAST. "
-                "Patientez, la recherche peut prendre plusieurs minutes."
-            )
-
+                     
             if st.button("⏹ Arrêter la recherche MAST", key="cancel_mast_search"):
                 job["cancellation"].cancel()
                 st.rerun(scope="fragment")
