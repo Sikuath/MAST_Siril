@@ -1,3 +1,4 @@
+import sqlite3
 from time import perf_counter
 from collections import Counter
 from datetime import datetime, timedelta
@@ -13,7 +14,6 @@ import pandas as pd
 import streamlit as st
 
 from core.dictionary import telescope_key
-from core.database import save_search, save_observations
 from ui.coverage import render_observation_coverage
 from ui.observation_table import declare_observation_table
 from core.downloads import (
@@ -44,12 +44,14 @@ from core.mast import (
     resize_preview_image,
     search_observations,
 )
-from core.mast_cache import (
-    cache_statistics,
-    get_cached_products,
-    load_products_cache,
-    store_observation_products,
+from core.database import (
+    save_search,
+    save_observations,
+    get_observation_products,
+    save_observation_products,
+    mark_product_query_error,
 )
+
 from core.product_selection import select_jwst_products
 from core.siril import get_data_directory
 from core.diagnostics import DiagnosticLog
@@ -644,51 +646,52 @@ def render():
             if not selected_ids:
                 st.warning("Cochez au moins une observation.")
             else:
-                target = st.session_state.get("canonical") or st.session_state.get("target")
-                cache_context = None
-                cache = None
-                if target:
-                    cache_context = {
-                        "target": str(target).strip().upper(),
-                        "radius": float(st.session_state.get("mast_search_radius", radius)),
-                        "mission": st.session_state.get("mast_search_mission", mission),
-                    }
-                    try:
-                        cache = load_products_cache(cache_context)
-                    except (OSError, ValueError) as exc:
-                        st.warning(f"Cache MAST indisponible : {exc}")
-                    if cache is not None:
-                        stats = cache_statistics(cache, selected_ids)
-                        st.info(
-                            f"Cache MAST : {stats['cached']} observation(s) déjà traitée(s), "
-                            f"{stats['remaining']} à récupérer."
-                        )
                 loaded = []
                 size_notices = []
                 errors = []
+                cached_count = 0
+                fetched_count = 0
+
                 progress = st.progress(0)
                 status = st.empty()
+
                 for index, obsid in enumerate(selected_ids, start=1):
+                    obsid = str(obsid)
+
                     status.info(
                         f"Récupération des produits MAST : observation {obsid} en cours de récupération : "
                         f"{index}/{len(selected_ids)}"
                     )
-                    cached_products = get_cached_products(cache, obsid) if cache is not None else None
+
+                    # Recherche dans le cache SQLite.
+                    try:
+                        cached_products = get_observation_products(obsid)
+                    except sqlite3.Error as exc:
+                        cached_products = None
+                        size_notices.append(
+                            f"SQLite : lecture du cache impossible pour {obsid} : {exc}"
+                        )
+
                     if cached_products is not None:
+                        cached_count += 1
                         loaded.extend(dict(product) for product in cached_products)
                         progress.progress(index / len(selected_ids))
                         continue
 
                     obs = id_to_obs.get(obsid)
                     if obs is None:
-                        errors.append(f"Observation {obsid} : métadonnées introuvables.")
+                        errors.append(
+                            f"Observation {obsid} : métadonnées introuvables."
+                        )
                         progress.progress(index / len(selected_ids))
                         continue
 
                     observation_products = []
                     size_unavailable = False
+
                     try:
                         roman_primary = roman_primary_product(obs)
+
                         if roman_primary and not product_size(roman_primary):
                             try:
                                 roman_primary["size"] = cached_remote_product_size(
@@ -700,11 +703,14 @@ def render():
                                     "Taille indisponible pour "
                                     f"{roman_primary['productFilename']} : {exc}"
                                 )
+
                         products_for_observation = (
                             [roman_primary] if roman_primary else get_products(obsid)
                         )
+
                         for product in products_for_observation:
                             image_product = prepare_science_image_product(product, obs)
+
                             if image_product is not None:
                                 observation_products.append({
                                     **image_product,
@@ -712,20 +718,39 @@ def render():
                                     "_mission": obs.get("obs_collection", "MAST"),
                                     "_filters": obs.get("filters", ""),
                                 })
+
                     except RuntimeError as exc:
                         errors.append(f"Observation {obsid} : {exc}")
+
+                        # On mémorise l'erreur sans effacer un éventuel ancien cache.
+                        try:
+                            mark_product_query_error(obsid, str(exc))
+                        except sqlite3.Error as db_exc:
+                            size_notices.append(
+                                f"SQLite : erreur non enregistrée pour {obsid} : {db_exc}"
+                            )
+
                     else:
+                        fetched_count += 1
                         loaded.extend(observation_products)
-                        if cache is not None and not size_unavailable:
+
+                        # Une taille Roman indisponible ne doit pas valider le cache.
+                        if not size_unavailable:
                             try:
-                                store_observation_products(
-                                    cache_context, cache, obsid, observation_products
+                                save_observation_products(
+                                    obsid, observation_products
                                 )
-                            except (OSError, TypeError, ValueError) as exc:
+                            except (sqlite3.Error, TypeError, ValueError, OSError) as exc:
                                 size_notices.append(
-                                    f"Cache MAST : observation {obsid} non enregistrée : {exc}"
+                                    f"SQLite : observation {obsid} non enregistrée : {exc}"
                                 )
+
                     progress.progress(index / len(selected_ids))
+
+                st.info(
+                    f"SQLite : {cached_count} observation(s) réutilisée(s), "
+                    f"{fetched_count} récupérée(s) auprès de MAST."
+                )
 
                 loaded.sort(
                     key=lambda product: (
