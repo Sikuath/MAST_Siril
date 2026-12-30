@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from core.dictionary import telescope_key
+from core.database import save_search, save_observations
 from ui.coverage import render_observation_coverage
 from ui.observation_table import declare_observation_table
 from core.downloads import (
@@ -53,6 +54,7 @@ from core.product_selection import select_jwst_products
 from core.siril import get_data_directory
 from core.diagnostics import DiagnosticLog
 from telescope.JWST.download_JWST import exposure_identifiers
+
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -144,6 +146,30 @@ def run_mast_search(job):
         diagnostic_log.success(
             f"Recherche terminée : {len(observations)} observations conservées."
         )
+        cancellation.check()
+
+        # Enregistrement de la recherche et de ses observations dans SQLite.
+        try:
+            search_id = save_search(
+                target=job["target"],
+                canonical_target=canonical,
+                ra=ra,
+                dec=dec,
+                radius=job["radius"],
+                mission=job["mission"],
+            )
+
+            saved_count = save_observations(search_id, observations)
+
+            diagnostic_log.success(
+                f"Base SQLite : {saved_count} observation(s) enregistrée(s)."
+            )
+
+        except Exception as exc:
+            diagnostic_log.warning(
+                f"Enregistrement SQLite impossible : {exc}"
+            )
+
         cancellation.check()
         job["result"] = {
             "canonical": canonical,

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from core.database import init_database
 from ui.sidebar import WORKFLOW_NAVIGATION_LABEL, render_sidebar
 
 
@@ -18,7 +19,8 @@ st.set_page_config(
     page_icon=str(logo_path),
     layout="wide"
 )
-
+# Initialisation de la base locale MAST
+init_database()
 css_path = Path(__file__).parent / "ui" / "style.css"
 background_path = Path(__file__).parent / "ui" / "pages" / "background.jpg"
 background_image = base64.b64encode(background_path.read_bytes()).decode("ascii")
