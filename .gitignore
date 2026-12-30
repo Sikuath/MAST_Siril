@@ -28,3 +28,8 @@ Thumbs.db
 
 # Lanceur
 lancer.sh
+
+# Base de données MAST_Siril
+data/*.db
+data/*.db-wal
+data/*.db-shm

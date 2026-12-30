@@ -195,7 +195,7 @@ def _mast_request_page(payload, timeout, cancellation, diagnostic_log=None):
         if cancellation and cancellation.cancelled:
             raise MastRequestCancelled("Recherche MAST annulée.") from exc
         raise RuntimeError(
-            f"MAST ne répond pas après {timeout:g} secondes. Veuillez réessayer."
+            f"MAST ne répond pas après {timeout:g} secondes."
         ) from exc
     except (
         urllib.error.URLError,
