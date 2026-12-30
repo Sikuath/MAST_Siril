@@ -12,7 +12,7 @@ import threading
 import altair as alt
 import pandas as pd
 import streamlit as st
-
+from core.diagnostics import DiagnosticLog
 from core.dictionary import telescope_key
 from ui.coverage import render_observation_coverage
 from ui.observation_table import declare_observation_table
@@ -54,7 +54,6 @@ from core.database import (
 
 from core.product_selection import select_jwst_products
 from core.siril import get_data_directory
-from core.diagnostics import DiagnosticLog
 from telescope.JWST.download_JWST import exposure_identifiers
 
 
@@ -95,6 +94,196 @@ def save_observation_selections(generation):
     ]
     st.session_state["preview_observation_index"] = table_state["preview_index"]
 
+def run_products_job(job):
+    """Récupère les produits MAST dans un thread secondaire."""
+
+    diagnostic_log = job["diagnostic_log"]
+    cancel_event = job["cancel_event"]
+    selected_ids = job["selected_ids"]
+    id_to_obs = job["id_to_obs"]
+
+    loaded = []
+    size_notices = []
+    errors = []
+    cached_count = 0
+    fetched_count = 0
+    cancelled = False
+
+    diagnostic_log.info(
+        f"Démarrage du chargement de {len(selected_ids)} observation(s)."
+    )
+
+    try:
+        for index, obsid in enumerate(selected_ids, start=1):
+
+            # Arrêt demandé entre deux observations.
+            if cancel_event.is_set():
+                cancelled = True
+                break
+
+            obsid = str(obsid)
+
+            diagnostic_log.info(
+                f"Observation {obsid} : traitement {index}/{len(selected_ids)}."
+            )
+
+            try:
+                cached_products = get_observation_products(obsid)
+            except sqlite3.Error as exc:
+                cached_products = None
+                size_notices.append(
+                    f"SQLite : lecture du cache impossible pour {obsid} : {exc}"
+                )
+                diagnostic_log.warning(
+                    f"Cache SQLite indisponible pour {obsid} : {exc}"
+                )
+
+            if cached_products is not None:
+                cached_count += 1
+                loaded.extend(dict(product) for product in cached_products)
+
+                diagnostic_log.success(
+                    f"Observation {obsid} : {len(cached_products)} produit(s) "
+                    "réutilisé(s) depuis SQLite."
+                )
+                continue
+
+            obs = id_to_obs.get(obsid)
+
+            if obs is None:
+                errors.append(
+                    f"Observation {obsid} : métadonnées introuvables."
+                )
+                diagnostic_log.error(
+                    f"Observation {obsid} : métadonnées introuvables."
+                )
+                continue
+
+            observation_products = []
+            size_unavailable = False
+
+            try:
+                roman_primary = roman_primary_product(obs)
+
+                if roman_primary and not product_size(roman_primary):
+                    try:
+                        roman_primary["size"] = remote_product_size(
+                            roman_primary["dataURI"]
+                        )
+                    except (OSError, RuntimeError) as exc:
+                        size_unavailable = True
+                        size_notices.append(
+                            "Taille indisponible pour "
+                            f"{roman_primary['productFilename']} : {exc}"
+                        )
+                        diagnostic_log.warning(
+                            f"Taille indisponible pour "
+                            f"{roman_primary['productFilename']} : {exc}"
+                        )
+
+                products_for_observation = (
+                    [roman_primary] if roman_primary else get_products(obsid)
+                )
+
+                for product in products_for_observation:
+                    image_product = prepare_science_image_product(
+                        product, obs
+                    )
+
+                    if image_product is not None:
+                        observation_products.append({
+                            **image_product,
+                            "_obsid": obsid,
+                            "_mission": obs.get("obs_collection", "MAST"),
+                            "_filters": obs.get("filters", ""),
+                        })
+
+            except RuntimeError as exc:
+                errors.append(f"Observation {obsid} : {exc}")
+                diagnostic_log.error(
+                    f"Observation {obsid} : erreur MAST : {exc}"
+                )
+
+                try:
+                    mark_product_query_error(obsid, str(exc))
+                except sqlite3.Error as db_exc:
+                    size_notices.append(
+                        f"SQLite : erreur non enregistrée pour "
+                        f"{obsid} : {db_exc}"
+                    )
+                    diagnostic_log.warning(
+                        f"SQLite : impossible d'enregistrer l'erreur "
+                        f"pour {obsid} : {db_exc}"
+                    )
+
+            else:
+                fetched_count += 1
+                loaded.extend(observation_products)
+
+                diagnostic_log.success(
+                    f"Observation {obsid} : {len(observation_products)} "
+                    "produit(s) scientifique(s) récupéré(s)."
+                )
+
+                if not size_unavailable:
+                    try:
+                        save_observation_products(
+                            obsid, observation_products
+                        )
+                    except (
+                        sqlite3.Error,
+                        TypeError,
+                        ValueError,
+                        OSError,
+                    ) as exc:
+                        size_notices.append(
+                            f"SQLite : observation {obsid} non enregistrée : {exc}"
+                        )
+                        diagnostic_log.warning(
+                            f"SQLite : sauvegarde impossible pour "
+                            f"{obsid} : {exc}"
+                        )
+
+        # Les résultats partiels sont conservés même après une annulation.
+        job["result"] = {
+            "loaded": loaded,
+            "size_notices": size_notices,
+            "errors": errors,
+            "cached_count": cached_count,
+            "fetched_count": fetched_count,
+        }
+
+        if cancel_event.is_set():
+            cancelled = True
+
+        if cancelled:
+            diagnostic_log.warning(
+                "Chargement interrompu à la demande. "
+                "Les résultats déjà traités sont conservés."
+            )
+            job["status"] = "cancelled"
+        else:
+            diagnostic_log.success(
+                f"Chargement terminé : {cached_count} observation(s) "
+                f"réutilisée(s), {fetched_count} récupérée(s) auprès de MAST."
+            )
+            job["status"] = "completed"
+
+    except Exception as exc:
+        # Préserve les résultats déjà obtenus avant l'erreur.
+        job["result"] = {
+            "loaded": loaded,
+            "size_notices": size_notices,
+            "errors": errors,
+            "cached_count": cached_count,
+            "fetched_count": fetched_count,
+        }
+
+        diagnostic_log.error(
+            f"Erreur inattendue pendant le chargement des produits : {exc}"
+        )
+        job["error"] = str(exc)
+        job["status"] = "error"
 
 def run_mast_search(job):
     cancellation = job["cancellation"]
@@ -188,16 +377,20 @@ def run_mast_search(job):
 
 
 @st.fragment(run_every="1s")
-
-def render_mast_diagnostics(diagnostic_log=None, expanded=False):
-    """Affiche la console et conserve son historique."""
+def render_mast_diagnostics(
+    diagnostic_log=None,
+    expanded=False,
+    history_key="mast_diagnostic_history",
+    title="🟢 Console — diagnostics",
+):
+    """Affiche une console Matrix avec un historique indépendant."""
 
     if diagnostic_log is not None:
         diagnostic_log.drain()
         history = diagnostic_log.get_history()
-        st.session_state["mast_diagnostic_history"] = history
+        st.session_state[history_key] = history
     else:
-        history = st.session_state.get("mast_diagnostic_history", [])
+        history = st.session_state.get(history_key, [])
 
     if not history:
         return
@@ -225,7 +418,7 @@ def render_mast_diagnostics(diagnostic_log=None, expanded=False):
             f'</div>'
         )
 
-    with st.expander("🟢 Console — diagnostics", expanded=expanded):
+    with st.expander(title, expanded=expanded):
         st.markdown(
             '<div style="'
             'background:#050b08;'
@@ -267,10 +460,11 @@ def render_mast_search_status():
 
     # Actualisation de la console, que la recherche soit en cours ou terminée.
     render_mast_diagnostics(
-        job["diagnostic_log"],
-        expanded=job["status"] == "running",
+    job["diagnostic_log"],
+    expanded=job["status"] == "running",
+    history_key="mast_diagnostic_history",
+    title="🟢 Console — recherche des observations",
     )
-
     if job["status"] == "running":
         return
 
@@ -297,6 +491,138 @@ def render_mast_search_status():
         st.session_state["mast_search_error"] = job["error"]
 
     st.rerun()
+
+@st.fragment(run_every="1s")
+def render_products_status():
+    """Actualise le terminal et finalise le chargement des produits."""
+
+    job = st.session_state.get("mast_products_job")
+
+    if not job:
+        return
+
+    diagnostic_log = job["diagnostic_log"]
+
+    # Terminal indépendant de celui de la recherche des observations.
+    render_mast_diagnostics(
+        diagnostic_log,
+        expanded=job["status"] == "running",
+        history_key="products_diagnostic_history",
+        title="🟢 Console — chargement des produits",
+    )
+
+    if job["status"] == "running":
+        if not job["cancel_event"].is_set():
+            if st.button(
+                "⏹ Arrêter le chargement",
+                key="cancel_mast_products",
+            ):
+                job["cancel_event"].set()
+                diagnostic_log.warning(
+                    "Demande d'arrêt reçue. "
+                    "L'observation en cours sera terminée."
+                )
+        else:
+            st.info(
+                "Arrêt demandé, attente de la fin de "
+                "l'observation en cours…"
+            )
+
+        st.caption(
+            "Récupération des produits MAST en cours… "
+            "Le traitement s'arrêtera après l'observation en cours."
+        )
+        return
+
+    if job["status"] == "error":
+        st.error(
+            f"Le chargement des produits a rencontré une erreur : "
+            f"{job.get('error', 'Erreur inconnue')}"
+        )
+
+        # Les résultats déjà récupérés restent exploitables.
+        if job.get("result") is None:
+            return
+
+    if job["status"] not in ("completed", "cancelled", "error"):
+        return
+
+    if job.get("finalized"):
+        return
+
+    result = job["result"]
+
+    if result is None:
+        return
+
+    loaded = result["loaded"]
+    errors = result["errors"]
+    size_notices = result["size_notices"]
+
+    # Tri identique à l'ancien traitement.
+    loaded.sort(
+        key=lambda product: (
+            product_quality_score(product),
+            product_preference_score(product),
+        ),
+        reverse=True,
+    )
+
+    # Sélection automatique JWST inchangée.
+    automatic, notices = select_jwst_products(
+        loaded,
+        job["selected_observations"],
+        job["coverage_reference"],
+        extension_ids=job["extension_ids"],
+    )
+
+    notices.extend(size_notices)
+
+    for index, product in enumerate(loaded):
+        product["_auto_selected"] = index in automatic
+
+    # Mise à jour de l'interface dans le thread principal.
+    st.session_state["products"] = loaded
+    st.session_state["products_key"] = ",".join(job["selected_ids"])
+    st.session_state["products_selection_context"] = job["products_context"]
+    st.session_state["product_selection_notices"] = notices
+
+    st.session_state["products_revision"] = (
+        st.session_state.get("products_revision", 0) + 1
+    )
+
+    job["finalized"] = True
+
+    st.info(
+        f"SQLite : {result['cached_count']} observation(s) réutilisée(s), "
+        f"{result['fetched_count']} récupérée(s) auprès de MAST."
+    )
+
+    if job["status"] == "cancelled":
+        st.warning(
+            "Chargement interrompu. Les produits déjà récupérés "
+            "sont conservés."
+        )
+
+    if errors:
+        st.warning(
+            f"{len(errors)} observation(s) n'ont pas pu être récupérées."
+        )
+        with st.expander("Détail des erreurs"):
+            for error in errors:
+                st.write(f"• {error}")
+
+    if loaded:
+        st.success(
+            f"{len(loaded)} produit(s) chargé(s). "
+            f"{len(job['selected_ids']) - len(errors)}/"
+            f"{len(job['selected_ids'])} observations traitées."
+        )
+    elif not errors:
+        st.warning(
+            "Aucune image scientifique compatible trouvée parmi les "
+            "produits des observations sélectionnées."
+        )
 
 def start_download(products, root, target, parallel=False):
     job = DownloadJob(
@@ -548,7 +874,10 @@ def render():
     if st.session_state.get("mast_search_job"):
         render_mast_search_status()
     else:
-        render_mast_diagnostics()
+        render_mast_diagnostics(
+            history_key="mast_diagnostic_history",
+            title="🟢 Console — recherche des observations",
+        )
     search_error = st.session_state.pop("mast_search_error", None)
     if search_error:
         st.error(f"Erreur de recherche : {search_error}")
@@ -642,170 +971,53 @@ def render():
                 "Les observations ou la zone de référence ont changé. "
                 "Rechargez leurs produits avant le téléchargement."
             )
-        if st.button("📦 Charger les produits des observations cochées"):
+        products_job = st.session_state.get("mast_products_job")
+        products_running = (
+            products_job is not None
+            and products_job["status"] == "running"
+        )
+
+        if st.button(
+            "📦 Charger les produits des observations cochées",
+            disabled=products_running,
+        ):
             if not selected_ids:
                 st.warning("Cochez au moins une observation.")
             else:
-                loaded = []
-                size_notices = []
-                errors = []
-                cached_count = 0
-                fetched_count = 0
+                # Nouveau journal indépendant de celui de la recherche.
+                st.session_state["products_diagnostic_history"] = []
 
-                progress = st.progress(0)
-                status = st.empty()
-
-                for index, obsid in enumerate(selected_ids, start=1):
-                    obsid = str(obsid)
-
-                    status.info(
-                        f"Récupération des produits MAST : observation {obsid} en cours de récupération : "
-                        f"{index}/{len(selected_ids)}"
-                    )
-
-                    # Recherche dans le cache SQLite.
-                    try:
-                        cached_products = get_observation_products(obsid)
-                    except sqlite3.Error as exc:
-                        cached_products = None
-                        size_notices.append(
-                            f"SQLite : lecture du cache impossible pour {obsid} : {exc}"
-                        )
-
-                    if cached_products is not None:
-                        cached_count += 1
-                        loaded.extend(dict(product) for product in cached_products)
-                        progress.progress(index / len(selected_ids))
-                        continue
-
-                    obs = id_to_obs.get(obsid)
-                    if obs is None:
-                        errors.append(
-                            f"Observation {obsid} : métadonnées introuvables."
-                        )
-                        progress.progress(index / len(selected_ids))
-                        continue
-
-                    observation_products = []
-                    size_unavailable = False
-
-                    try:
-                        roman_primary = roman_primary_product(obs)
-
-                        if roman_primary and not product_size(roman_primary):
-                            try:
-                                roman_primary["size"] = cached_remote_product_size(
-                                    roman_primary["dataURI"]
-                                )
-                            except (OSError, RuntimeError) as exc:
-                                size_unavailable = True
-                                size_notices.append(
-                                    "Taille indisponible pour "
-                                    f"{roman_primary['productFilename']} : {exc}"
-                                )
-
-                        products_for_observation = (
-                            [roman_primary] if roman_primary else get_products(obsid)
-                        )
-
-                        for product in products_for_observation:
-                            image_product = prepare_science_image_product(product, obs)
-
-                            if image_product is not None:
-                                observation_products.append({
-                                    **image_product,
-                                    "_obsid": obsid,
-                                    "_mission": obs.get("obs_collection", "MAST"),
-                                    "_filters": obs.get("filters", ""),
-                                })
-
-                    except RuntimeError as exc:
-                        errors.append(f"Observation {obsid} : {exc}")
-
-                        # On mémorise l'erreur sans effacer un éventuel ancien cache.
-                        try:
-                            mark_product_query_error(obsid, str(exc))
-                        except sqlite3.Error as db_exc:
-                            size_notices.append(
-                                f"SQLite : erreur non enregistrée pour {obsid} : {db_exc}"
-                            )
-
-                    else:
-                        fetched_count += 1
-                        loaded.extend(observation_products)
-
-                        # Une taille Roman indisponible ne doit pas valider le cache.
-                        if not size_unavailable:
-                            try:
-                                save_observation_products(
-                                    obsid, observation_products
-                                )
-                            except (sqlite3.Error, TypeError, ValueError, OSError) as exc:
-                                size_notices.append(
-                                    f"SQLite : observation {obsid} non enregistrée : {exc}"
-                                )
-
-                    progress.progress(index / len(selected_ids))
-
-                st.info(
-                    f"SQLite : {cached_count} observation(s) réutilisée(s), "
-                    f"{fetched_count} récupérée(s) auprès de MAST."
-                )
-
-                loaded.sort(
-                    key=lambda product: (
-                        product_quality_score(product),
-                        product_preference_score(product),
+                job = {
+                    "status": "running",
+                    "diagnostic_log": DiagnosticLog(),
+                    "cancel_event": threading.Event(),
+                    "selected_ids": [str(obsid) for obsid in selected_ids],
+                    "id_to_obs": {
+                        str(obsid): dict(obs)
+                        for obsid, obs in id_to_obs.items()
+                    },
+                    "selected_observations": [
+                        dict(obs) for obs in selected_observations
+                    ],
+                    "coverage_reference": coverage_reference,
+                    "extension_ids": list(
+                        st.session_state.get("mosaic_extension_ids", [])
                     ),
-                    reverse=True,
-                )
+                    "products_context": products_context,
+                    "result": None,
+                    "finalized": False,
+                }
 
-                automatic, notices = select_jwst_products(
-                    loaded,
-                    selected_observations,
-                    coverage_reference,
-                    extension_ids=st.session_state.get(
-                        "mosaic_extension_ids", []
-                    ),
-                )
+                st.session_state["mast_products_job"] = job
 
-                notices.extend(size_notices)
+                threading.Thread(
+                    target=run_products_job,
+                    args=(job,),
+                    daemon=True,
+                ).start()
 
-                for index, product in enumerate(loaded):
-                    product["_auto_selected"] = index in automatic
-
-                st.session_state["products"] = loaded
-                st.session_state["products_key"] = ",".join(selected_ids)
-                st.session_state["products_selection_context"] = products_context
-                st.session_state["product_selection_notices"] = notices
-
-                st.session_state["products_revision"] = (
-                    st.session_state.get("products_revision", 0) + 1
-                )
-
-                progress.empty()
-                status.empty()
-                if errors:
-                    st.warning(
-                        f"{len(errors)} observation(s) n'ont pas pu être récupérée(s)."
-                    )
-                    with st.expander("Détail des erreurs"):
-                        for error in errors:
-                            st.write(f"• {error}")
-                if loaded:
-                    st.success(
-                        f"{len(loaded)} produit(s) chargé(s). "
-                        f"{len(selected_ids) - len(errors)}/{len(selected_ids)} "
-                        f"observations traitées."
-                    )
-                elif not errors:
-                    st.warning(
-                        "Aucune image scientifique compatible trouvée parmi les "
-                        "produits des observations sélectionnées."
-                    )
-
-    for notice in st.session_state.get("product_selection_notices", []):
-        st.warning(notice)
+        # Deuxième terminal Matrix : actualisation automatique.
+        render_products_status()
 
     products = st.session_state.get("products", [])
     selected_indices = []
