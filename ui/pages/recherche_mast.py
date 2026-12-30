@@ -50,6 +50,8 @@ from core.database import (
     get_observation_products,
     save_observation_products,
     mark_product_query_error,
+    get_cached_search_observations,
+    get_cached_search_by_target,
 )
 
 from core.product_selection import select_jwst_products
@@ -362,7 +364,7 @@ def run_products_job(job):
 def run_mast_search(job):
     cancellation = job["cancellation"]
     diagnostic_log = job["diagnostic_log"]
-    diagnostic_log.info(f"Démarrage de la recherche MAST : {job['target']}")
+    diagnostic_log.info(f"Démarrage de la recherche : {job['target']}")
     diagnostic_log.info(f"Mission : {job['mission']} | Rayon : {job['radius']}°")
 
     def update_progress(percent):
@@ -378,77 +380,176 @@ def run_mast_search(job):
         job["counts"] = dict(counts)
 
     try:
-        ra, dec, canonical = resolve_target_or_coordinates(
-            job["target"],
-            cancellation=cancellation,
-            diagnostic_log=diagnostic_log,
-        )
-        t_search = perf_counter()
-        observations = search_observations(
-            ra,
-            dec,
-            job["radius"],
-            cancellation=cancellation,
-            page_callback=update_counts,
-            progress_callback=update_progress,
-            mission=job["mission"],
-            diagnostic_log=diagnostic_log,
-        )
-        t_received = perf_counter()
-        cancellation.check()
-        observations = [
-            obs for obs in observations
-            if mission_matches(obs, job["mission"])
-            and is_science_image_observation(obs)
-        ]
-        t_filtered = perf_counter()
-        observations.sort(key=observation_instrument_score, reverse=True)
-        t_sorted = perf_counter()
+        target = job["target"].strip()
+        observations = None
+        cached_by_target = False
 
-        diagnostic_log.info(f"Recherche MAST : {t_received - t_search:.2f} s")
-        diagnostic_log.info(f"Filtrage : {t_filtered - t_received:.2f} s")
-        diagnostic_log.info(f"Tri : {t_sorted - t_filtered:.2f} s")
-        diagnostic_log.success(
-            f"Recherche terminée : {len(observations)} observations conservées."
-        )
-        cancellation.check()
+        # Pour une cible nommée, rechercher d'abord dans SQLite.
+        if "," not in target:
+            try:
+                cached = get_cached_search_by_target(
+                    target=target,
+                    mission=job["mission"],
+                    radius=job["radius"],
+                )
+            except Exception as exc:
+                cached = None
+                diagnostic_log.warning(
+                    f"Lecture SQLite par cible impossible : {exc}"
+                )
 
-        # Enregistrement de la recherche et de ses observations dans SQLite.
+            if cached is not None:
+                ra = cached["ra"]
+                dec = cached["dec"]
+                canonical = cached["canonical"]
+                observations = cached["observations"]
+                cached_by_target = True
+
+                diagnostic_log.success(
+                    f"SQLite : {len(observations)} observations "
+                    f"réutilisées pour {target}. "
+                    "Résolution et recherche MAST évitées."
+                )
+
+        # Si aucun cache par nom, résolution habituelle.
+        if not cached_by_target:
+            ra, dec, canonical = resolve_target_or_coordinates(
+                target,
+                cancellation=cancellation,
+                diagnostic_log=diagnostic_log,
+            )
+
+            cancellation.check()
+
+            # Recherche par coordonnées : utile aussi après une résolution
+            # de nom qui n'a pas trouvé de cache correspondant.
+            try:
+                observations = get_cached_search_observations(
+                    ra=ra,
+                    dec=dec,
+                    radius=job["radius"],
+                    mission=job["mission"],
+                )
+            except Exception as exc:
+                observations = None
+                diagnostic_log.warning(
+                    f"Lecture SQLite par coordonnées impossible : {exc}. "
+                    "Interrogation de MAST."
+                )
+
+            if observations is not None:
+                diagnostic_log.success(
+                    f"SQLite : {len(observations)} observations réutilisées. "
+                    "Aucune requête MAST nécessaire."
+                )
+
+        # Recherche d'un résultat identique encore valide dans SQLite.
         try:
-            search_id = save_search(
-                target=job["target"],
-                canonical_target=canonical,
+            observations = get_cached_search_observations(
                 ra=ra,
                 dec=dec,
                 radius=job["radius"],
                 mission=job["mission"],
             )
-
-            saved_count = save_observations(search_id, observations)
-
-            diagnostic_log.success(
-                f"Base SQLite : {saved_count} observation(s) enregistrée(s)."
-            )
-
         except Exception as exc:
+            observations = None
             diagnostic_log.warning(
-                f"Enregistrement SQLite impossible : {exc}"
+                f"Lecture SQLite impossible : {exc}. "
+                "Interrogation de MAST."
             )
+
+        if observations is not None:
+            diagnostic_log.success(
+                f"SQLite : {len(observations)} observations réutilisées. "
+                "Aucune requête MAST nécessaire."
+            )
+
+        else:
+            diagnostic_log.info(
+                "Aucun résultat SQLite valide. Interrogation de MAST."
+            )
+
+            t_search = perf_counter()
+            observations = search_observations(
+                ra,
+                dec,
+                job["radius"],
+                cancellation=cancellation,
+                page_callback=update_counts,
+                progress_callback=update_progress,
+                mission=job["mission"],
+                diagnostic_log=diagnostic_log,
+            )
+            t_received = perf_counter()
+
+            cancellation.check()
+
+            observations = [
+                obs for obs in observations
+                if mission_matches(obs, job["mission"])
+                and is_science_image_observation(obs)
+            ]
+            t_filtered = perf_counter()
+
+            diagnostic_log.info(
+                f"Recherche MAST : {t_received - t_search:.2f} s"
+            )
+            diagnostic_log.info(
+                f"Filtrage : {t_filtered - t_received:.2f} s"
+            )
+
+            # Enregistrement des observations dans SQLite.
+            try:
+                search_id = save_search(
+                    target=job["target"],
+                    canonical_target=canonical,
+                    ra=ra,
+                    dec=dec,
+                    radius=job["radius"],
+                    mission=job["mission"],
+                )
+
+                saved_count = save_observations(search_id, observations)
+
+                diagnostic_log.success(
+                    f"Base SQLite : {saved_count} observation(s) enregistrée(s)."
+                )
+
+            except Exception as exc:
+                diagnostic_log.warning(
+                    f"Enregistrement SQLite impossible : {exc}"
+                )
+
+        t_sorted_start = perf_counter()
+        observations.sort(
+            key=observation_instrument_score,
+            reverse=True,
+        )
+        t_sorted = perf_counter()
+
+        diagnostic_log.info(
+            f"Tri : {t_sorted - t_sorted_start:.2f} s"
+        )
+        diagnostic_log.success(
+            f"Recherche terminée : {len(observations)} observations conservées."
+        )
 
         cancellation.check()
+
         job["result"] = {
             "canonical": canonical,
             "observations": observations,
         }
         job["status"] = "completed"
-    except MastRequestCancelled:        
-        diagnostic_log.info("Recherche MAST annulée.")
+
+    except MastRequestCancelled:
+        diagnostic_log.info("Recherche annulée.")
         job["status"] = "cancelled"
+
     except (ValueError, RuntimeError) as exc:
         diagnostic_log.error(f"Erreur lors de la recherche MAST : {exc}")
         job["error"] = str(exc)
         job["status"] = "error"
-
 
 @st.fragment(run_every="1s")
 def render_mast_diagnostics(

@@ -395,6 +395,135 @@ def get_search_observations(search_id: int) -> list[dict]:
         json.loads(row["metadata_json"])
         for row in rows
     ]
+def get_cached_search_observations(
+    ra: float,
+    dec: float,
+    radius: float,
+    mission: str,
+    max_age_days: int = 7,
+) -> list[dict] | None:
+    """
+    Recherche une ancienne recherche strictement identique
+    et encore valide.
+
+    Retourne :
+        - une liste d'observations si le cache est valide ;
+        - None si aucune recherche compatible n'existe.
+    """
+
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    expiration = now - timedelta(days=max_age_days)
+
+    with database_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT id, last_checked
+            FROM searches
+            WHERE ra = ?
+              AND dec = ?
+              AND radius = ?
+              AND mission = ?
+              AND last_checked IS NOT NULL
+            ORDER BY last_checked DESC
+            LIMIT 1
+            """,
+            (ra, dec, radius, mission),
+        ).fetchone()
+
+        if row is None:
+            return None
+
+        last_checked = datetime.fromisoformat(row["last_checked"])
+
+        if last_checked.tzinfo is None:
+            last_checked = last_checked.replace(tzinfo=timezone.utc)
+
+        if last_checked < expiration:
+            return None
+
+        search_id = row["id"]
+
+    return get_search_observations(search_id)
+
+def get_cached_search_by_target(
+    target: str,
+    mission: str,
+    radius: float,
+    max_age_days: int = 7,
+) -> dict | None:
+    """
+    Recherche une recherche récente par nom de cible.
+
+    Retourne les coordonnées et les observations si le cache
+    est valide, sinon None.
+    """
+
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    target = target.strip().casefold()
+
+    expiration = datetime.now(timezone.utc) - timedelta(
+        days=max_age_days
+    )
+
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM searches
+            WHERE mission = ?
+              AND radius = ?
+              AND last_checked IS NOT NULL
+            ORDER BY last_checked DESC
+            """,
+            (mission, radius),
+        ).fetchall()
+
+        for row in rows:
+            names = {
+                str(row["target"] or "").strip().casefold(),
+                str(row["canonical_target"] or "").strip().casefold(),
+            }
+
+            if target not in names:
+                continue
+
+            last_checked = datetime.fromisoformat(row["last_checked"])
+
+            if last_checked.tzinfo is None:
+                last_checked = last_checked.replace(
+                    tzinfo=timezone.utc
+                )
+
+            if last_checked < expiration:
+                continue
+
+            observations_rows = connection.execute(
+                """
+                SELECT o.metadata_json
+                FROM observations o
+                INNER JOIN search_observations so
+                    ON so.obsid = o.obsid
+                WHERE so.search_id = ?
+                ORDER BY o.obsid
+                """,
+                (row["id"],),
+            ).fetchall()
+
+            return {
+                "ra": row["ra"],
+                "dec": row["dec"],
+                "canonical": row["canonical_target"] or row["target"],
+                "observations": [
+                    json.loads(item["metadata_json"])
+                    for item in observations_rows
+                ],
+            }
+
+    return None
 
 def get_recent_searches(limit: int = 20) -> list[dict]:
     """
