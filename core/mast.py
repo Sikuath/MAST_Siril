@@ -15,8 +15,8 @@ from core.dictionary import (
     MISSION_COLLECTIONS,
     instrument_score,
     is_imaging_product,
-    product_quality_score,
     product_type_score,
+    product_quality_score,
     telescope_key,
 )
 from telescope.ROMAN import download_ROMAN
@@ -239,19 +239,6 @@ def _cancellable_mast_request_page(
     while not future.done():
         cancellation.wait(0.1)
 
-    cancellation.check()
-    return future.result()
-
-    def request_page():
-        try:
-            future.set_result(_mast_request_page(payload, timeout, cancellation))
-        except BaseException as exc:
-            future.set_exception(exc)
-
-    # urllib peut rester bloqué avant de fournir une réponse à fermer.
-    threading.Thread(target=request_page, daemon=True).start()
-    while not future.done():
-        cancellation.wait(0.1)
     cancellation.check()
     return future.result()
 
