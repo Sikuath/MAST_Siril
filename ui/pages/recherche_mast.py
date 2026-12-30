@@ -95,156 +95,219 @@ def save_observation_selections(generation):
     st.session_state["preview_observation_index"] = table_state["preview_index"]
 
 def run_products_job(job):
-    """Récupère les produits MAST dans un thread secondaire."""
+    """Récupère les produits MAST avec jusqu'à 5 passages automatiques."""
 
     diagnostic_log = job["diagnostic_log"]
     cancel_event = job["cancel_event"]
     selected_ids = job["selected_ids"]
     id_to_obs = job["id_to_obs"]
 
+    MAX_PASSES = 5
+
     loaded = []
     size_notices = []
-    errors = []
+    permanent_errors = []
+    last_errors = {}
+
     cached_count = 0
     fetched_count = 0
     cancelled = False
+
+    # Au départ, toutes les observations doivent être traitées.
+    pending_ids = list(selected_ids)
 
     diagnostic_log.info(
         f"Démarrage du chargement de {len(selected_ids)} observation(s)."
     )
 
     try:
-        for index, obsid in enumerate(selected_ids, start=1):
+        for pass_number in range(1, MAX_PASSES + 1):
 
-            # Arrêt demandé entre deux observations.
             if cancel_event.is_set():
                 cancelled = True
                 break
 
-            obsid = str(obsid)
+            if not pending_ids:
+                break
 
-            diagnostic_log.info(
-                f"Observation {obsid} : traitement {index}/{len(selected_ids)}."
-            )
-
-            try:
-                cached_products = get_observation_products(obsid)
-            except sqlite3.Error as exc:
-                cached_products = None
-                size_notices.append(
-                    f"SQLite : lecture du cache impossible pour {obsid} : {exc}"
-                )
+            if pass_number > 1:
                 diagnostic_log.warning(
-                    f"Cache SQLite indisponible pour {obsid} : {exc}"
+                    f"Passage {pass_number}/{MAX_PASSES} : "
+                    f"nouvelle tentative sur {len(pending_ids)} observation(s)."
                 )
 
-            if cached_products is not None:
-                cached_count += 1
-                loaded.extend(dict(product) for product in cached_products)
+            retry_ids = []
+            pass_success = 0
+            pass_failed = 0
 
-                diagnostic_log.success(
-                    f"Observation {obsid} : {len(cached_products)} produit(s) "
-                    "réutilisé(s) depuis SQLite."
-                )
-                continue
+            for index, obsid in enumerate(pending_ids, start=1):
 
-            obs = id_to_obs.get(obsid)
+                if cancel_event.is_set():
+                    cancelled = True
+                    break
 
-            if obs is None:
-                errors.append(
-                    f"Observation {obsid} : métadonnées introuvables."
-                )
-                diagnostic_log.error(
-                    f"Observation {obsid} : métadonnées introuvables."
-                )
-                continue
+                obsid = str(obsid)
 
-            observation_products = []
-            size_unavailable = False
-
-            try:
-                roman_primary = roman_primary_product(obs)
-
-                if roman_primary and not product_size(roman_primary):
-                    try:
-                        roman_primary["size"] = remote_product_size(
-                            roman_primary["dataURI"]
-                        )
-                    except (OSError, RuntimeError) as exc:
-                        size_unavailable = True
-                        size_notices.append(
-                            "Taille indisponible pour "
-                            f"{roman_primary['productFilename']} : {exc}"
-                        )
-                        diagnostic_log.warning(
-                            f"Taille indisponible pour "
-                            f"{roman_primary['productFilename']} : {exc}"
-                        )
-
-                products_for_observation = (
-                    [roman_primary] if roman_primary else get_products(obsid)
-                )
-
-                for product in products_for_observation:
-                    image_product = prepare_science_image_product(
-                        product, obs
-                    )
-
-                    if image_product is not None:
-                        observation_products.append({
-                            **image_product,
-                            "_obsid": obsid,
-                            "_mission": obs.get("obs_collection", "MAST"),
-                            "_filters": obs.get("filters", ""),
-                        })
-
-            except RuntimeError as exc:
-                errors.append(f"Observation {obsid} : {exc}")
-                diagnostic_log.error(
-                    f"Observation {obsid} : erreur MAST : {exc}"
+                diagnostic_log.info(
+                    f"Observation {obsid} : "
+                    f"traitement {index}/{len(pending_ids)} "
+                    f"(passage {pass_number}/{MAX_PASSES})."
                 )
 
                 try:
-                    mark_product_query_error(obsid, str(exc))
-                except sqlite3.Error as db_exc:
+                    cached_products = get_observation_products(obsid)
+                except sqlite3.Error as exc:
+                    cached_products = None
                     size_notices.append(
-                        f"SQLite : erreur non enregistrée pour "
-                        f"{obsid} : {db_exc}"
+                        f"SQLite : lecture du cache impossible pour {obsid} : {exc}"
                     )
                     diagnostic_log.warning(
-                        f"SQLite : impossible d'enregistrer l'erreur "
-                        f"pour {obsid} : {db_exc}"
+                        f"Cache SQLite indisponible pour {obsid} : {exc}"
                     )
 
-            else:
-                fetched_count += 1
-                loaded.extend(observation_products)
+                if cached_products is not None:
+                    cached_count += 1
+                    pass_success += 1
+                    last_errors.pop(obsid, None)
 
-                diagnostic_log.success(
-                    f"Observation {obsid} : {len(observation_products)} "
-                    "produit(s) scientifique(s) récupéré(s)."
-                )
+                    loaded.extend(
+                        dict(product) for product in cached_products
+                    )
 
-                if not size_unavailable:
-                    try:
-                        save_observation_products(
-                            obsid, observation_products
+                    diagnostic_log.success(
+                        f"Observation {obsid} : "
+                        f"{len(cached_products)} produit(s) "
+                        "réutilisé(s) depuis SQLite."
+                    )
+                    continue
+
+                obs = id_to_obs.get(obsid)
+
+                if obs is None:
+                    permanent_errors.append(
+                        f"Observation {obsid} : métadonnées introuvables."
+                    )
+                    diagnostic_log.error(
+                        f"Observation {obsid} : métadonnées introuvables."
+                    )
+                    continue
+
+                observation_products = []
+                size_unavailable = False
+
+                try:
+                    roman_primary = roman_primary_product(obs)
+
+                    if roman_primary and not product_size(roman_primary):
+                        try:
+                            roman_primary["size"] = remote_product_size(
+                                roman_primary["dataURI"]
+                            )
+                        except (OSError, RuntimeError) as exc:
+                            size_unavailable = True
+                            size_notices.append(
+                                "Taille indisponible pour "
+                                f"{roman_primary['productFilename']} : {exc}"
+                            )
+                            diagnostic_log.warning(
+                                f"Taille indisponible pour "
+                                f"{roman_primary['productFilename']} : {exc}"
+                            )
+
+                    products_for_observation = (
+                        [roman_primary]
+                        if roman_primary
+                        else get_products(obsid)
+                    )
+
+                    for product in products_for_observation:
+                        image_product = prepare_science_image_product(
+                            product, obs
                         )
-                    except (
-                        sqlite3.Error,
-                        TypeError,
-                        ValueError,
-                        OSError,
-                    ) as exc:
+
+                        if image_product is not None:
+                            observation_products.append({
+                                **image_product,
+                                "_obsid": obsid,
+                                "_mission": obs.get(
+                                    "obs_collection", "MAST"
+                                ),
+                                "_filters": obs.get("filters", ""),
+                            })
+
+                except RuntimeError as exc:
+                    pass_failed += 1
+                    retry_ids.append(obsid)
+                    last_errors[obsid] = str(exc)
+
+                    diagnostic_log.error(
+                        f"Observation {obsid} : erreur MAST : {exc}"
+                    )
+
+                    try:
+                        mark_product_query_error(obsid, str(exc))
+                    except sqlite3.Error as db_exc:
                         size_notices.append(
-                            f"SQLite : observation {obsid} non enregistrée : {exc}"
+                            f"SQLite : erreur non enregistrée "
+                            f"pour {obsid} : {db_exc}"
                         )
                         diagnostic_log.warning(
-                            f"SQLite : sauvegarde impossible pour "
-                            f"{obsid} : {exc}"
+                            f"SQLite : impossible d'enregistrer "
+                            f"l'erreur pour {obsid} : {db_exc}"
                         )
 
-        # Les résultats partiels sont conservés même après une annulation.
+                else:
+                    fetched_count += 1
+                    pass_success += 1
+                    last_errors.pop(obsid, None)
+
+                    loaded.extend(observation_products)
+
+                    diagnostic_log.success(
+                        f"Observation {obsid} : "
+                        f"{len(observation_products)} "
+                        "produit(s) scientifique(s) récupéré(s)."
+                    )
+
+                    if not size_unavailable:
+                        try:
+                            save_observation_products(
+                                obsid, observation_products
+                            )
+                        except (
+                            sqlite3.Error,
+                            TypeError,
+                            ValueError,
+                            OSError,
+                        ) as exc:
+                            size_notices.append(
+                                f"SQLite : observation {obsid} "
+                                f"non enregistrée : {exc}"
+                            )
+                            diagnostic_log.warning(
+                                f"SQLite : sauvegarde impossible "
+                                f"pour {obsid} : {exc}"
+                            )
+
+            # On conserve les observations qui restent à retenter.
+            pending_ids = retry_ids
+
+            diagnostic_log.info(
+                f"Passage {pass_number}/{MAX_PASSES} terminé : "
+                f"{pass_success} réussite(s), "
+                f"{pass_failed} échec(s)."
+            )
+
+            if cancelled:
+                break
+
+        # Bilan final : seules les erreurs encore présentes sont conservées.
+        errors = permanent_errors + [
+            f"Observation {obsid} : échec après "
+            f"{MAX_PASSES} passages. Dernière erreur MAST : {error}"
+            for obsid, error in last_errors.items()
+        ]
+
         job["result"] = {
             "loaded": loaded,
             "size_notices": size_notices,
@@ -262,6 +325,14 @@ def run_products_job(job):
                 "Les résultats déjà traités sont conservés."
             )
             job["status"] = "cancelled"
+
+        elif errors:
+            diagnostic_log.warning(
+                f"Chargement terminé avec {len(errors)} observation(s) "
+                "en échec après les tentatives automatiques."
+            )
+            job["status"] = "completed"
+
         else:
             diagnostic_log.success(
                 f"Chargement terminé : {cached_count} observation(s) "
@@ -274,7 +345,10 @@ def run_products_job(job):
         job["result"] = {
             "loaded": loaded,
             "size_notices": size_notices,
-            "errors": errors,
+            "errors": permanent_errors + [
+                f"Observation {obsid} : {error}"
+                for obsid, error in last_errors.items()
+            ],
             "cached_count": cached_count,
             "fetched_count": fetched_count,
         }
