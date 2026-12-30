@@ -680,11 +680,9 @@ def render_products_status():
 
     if errors:
         st.warning(
-            f"{len(errors)} observation(s) n'ont pas pu être récupérées."
+            f"{len(errors)} observation(s) restent en échec après "
+            "les tentatives automatiques. Voir le terminal pour le détail."
         )
-        with st.expander("Détail des erreurs"):
-            for error in errors:
-                st.write(f"• {error}")
 
     if loaded:
         st.success(
@@ -697,6 +695,8 @@ def render_products_status():
             "Aucune image scientifique compatible trouvée parmi les "
             "produits des observations sélectionnées."
         )
+    # Reconstruit la page principale pour afficher le tableau des produits.
+    st.rerun()
 
 def start_download(products, root, target, parallel=False):
     job = DownloadJob(
