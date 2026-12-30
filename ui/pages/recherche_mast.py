@@ -162,7 +162,7 @@ def run_mast_search(job):
 @st.fragment(run_every="1s")
 
 def render_mast_diagnostics(diagnostic_log=None, expanded=False):
-    """Affiche la console Matrix et conserve son historique."""
+    """Affiche la console et conserve son historique."""
 
     if diagnostic_log is not None:
         diagnostic_log.drain()
@@ -197,7 +197,7 @@ def render_mast_diagnostics(diagnostic_log=None, expanded=False):
             f'</div>'
         )
 
-    with st.expander("🟢 Console Matrix — diagnostics", expanded=expanded):
+    with st.expander("🟢 Console — diagnostics", expanded=expanded):
         st.markdown(
             '<div style="'
             'background:#050b08;'
