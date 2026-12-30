@@ -1,9 +1,14 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+from core.diagnostics import DiagnosticLog
 from core.product_selection import select_jwst_products
 from telescope.JWST.download_JWST import exposure_identifiers
 from tests.test_coverage import observation
@@ -23,6 +28,93 @@ def product(obsid, filename="jw02739001001_02105_00001_nrcalong_i2d.fits", **cha
     }
     result.update(changes)
     return result
+
+
+def product_job_test_app():
+    from threading import Event
+    from unittest.mock import patch
+
+    import streamlit as st
+
+    from core.diagnostics import DiagnosticLog
+    from tests.test_coverage import observation
+    from tests.test_product_selection import product
+    from ui.pages.recherche_mast import run_products_job
+
+    observations = [
+        observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+        observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+        observation("3", "F444W", "POLYGON 0 0 1 0 1 1 0 1"),
+    ]
+    job = {
+        "status": "running", "diagnostic_log": DiagnosticLog(),
+        "cancel_event": Event(), "selected_ids": ["1", "2", "3"],
+        "id_to_obs": {obs["obsid"]: obs for obs in observations},
+    }
+
+    def fetch(obsid):
+        if obsid == "3":
+            return []
+        return [product(
+            obsid, f"jw02739001001_02105_0000{obsid}_nrcalong_i2d.fits"
+        )]
+
+    with patch("ui.pages.recherche_mast.get_observation_products", return_value=None), \
+         patch("ui.pages.recherche_mast.get_products", side_effect=fetch), \
+         patch("ui.pages.recherche_mast.save_observation_products") as save:
+        run_products_job(job)
+    st.session_state["job_test_status"] = job["status"]
+    st.session_state["job_test_result"] = job["result"]
+    st.session_state["job_test_saves"] = save.call_count
+
+
+def product_job_retry_test_app():
+    import sqlite3
+    from threading import Event
+    from unittest.mock import patch
+
+    import streamlit as st
+
+    from core.diagnostics import DiagnosticLog
+    from tests.test_coverage import observation
+    from tests.test_product_selection import product
+    from ui.pages.recherche_mast import run_products_job
+
+    observations = {
+        obsid: observation(obsid, "F090W", "POLYGON 0 0 1 0 1 1 0 1")
+        for obsid in ("1", "2", "3", "4")
+    }
+    job = {
+        "status": "running", "diagnostic_log": DiagnosticLog(),
+        "cancel_event": Event(), "selected_ids": list(observations),
+        "id_to_obs": observations,
+    }
+    attempts = {"3": 0, "4": 0}
+
+    def cached(obsid, *, observation):
+        if obsid == "1":
+            return [product("1")]
+        if obsid == "2":
+            return []
+        if obsid == "3":
+            raise sqlite3.OperationalError("lecture impossible")
+        return None
+
+    def fetch(obsid):
+        attempts[obsid] += 1
+        if obsid == "4" or attempts[obsid] < 5:
+            raise RuntimeError("MAST indisponible")
+        return [product("3")]
+
+    with patch("ui.pages.recherche_mast.get_observation_products", side_effect=cached), \
+         patch("ui.pages.recherche_mast.get_products", side_effect=fetch), \
+         patch("ui.pages.recherche_mast.save_observation_products"), \
+         patch("ui.pages.recherche_mast.mark_product_query_error"):
+        run_products_job(job)
+    job["diagnostic_log"].drain()
+    st.session_state["retry_test_result"] = job["result"]
+    st.session_state["retry_test_attempts"] = attempts
+    st.session_state["retry_test_log"] = job["diagnostic_log"].get_history()
 
 
 class ProductSelectionTests(unittest.TestCase):
@@ -110,6 +202,196 @@ class ProductSelectionTests(unittest.TestCase):
 
         self.assertEqual(selected, {0, 1, 2})
         self.assertFalse(notices)
+
+    def test_selects_chain_of_candidate_extensions(self):
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F090W", "POLYGON 0.5 0 2 0 2 1 0.5 1"),
+            observation("5", "F090W", "POLYGON 1.5 0 2.5 0 2.5 1 1.5 1"),
+        ]
+        products = [
+            product(obsid, f"jw02739001001_02105_0000{obsid}_nrcalong_i2d.fits")
+            for obsid in ("1", "2", "5")
+        ]
+
+        selected, notices = select_jwst_products(
+            products, observations, "1", extension_ids={"2", "5"}
+        )
+
+        self.assertEqual(selected, {0, 1, 2})
+        self.assertFalse(notices)
+
+    def test_extension_can_be_used_as_reference(self):
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F090W", "POLYGON 0.5 0 2 0 2 1 0.5 1"),
+        ]
+        products = [
+            product(obsid, f"jw02739001001_02105_0000{obsid}_nrcalong_i2d.fits")
+            for obsid in ("1", "2")
+        ]
+        selected, notices = select_jwst_products(
+            products, observations, "2", extension_ids={"2"}
+        )
+        self.assertEqual(selected, {0, 1})
+        self.assertFalse(notices)
+
+    def test_product_job_keeps_observation_associations_and_reports_empty_results(self):
+        app = AppTest.from_function(product_job_test_app).run()
+        self.assertFalse(app.exception)
+        result = app.session_state["job_test_result"]
+        self.assertEqual(app.session_state["job_test_status"], "completed")
+        self.assertEqual(
+            {item["_obsid"] for item in result["loaded"]}, {"1", "2"}
+        )
+        self.assertEqual(result["fetched_count"], 3)
+        self.assertEqual(app.session_state["job_test_saves"], 3)
+        self.assertTrue(any("Observation 3" in notice for notice in result["size_notices"]))
+
+    def test_summary_distinguishes_cached_results_and_five_pass_failure(self):
+        app = AppTest.from_function(product_job_retry_test_app).run()
+        self.assertFalse(app.exception)
+        result = app.session_state["retry_test_result"]
+        self.assertEqual(app.session_state["retry_test_attempts"], {"3": 5, "4": 5})
+        self.assertEqual((result["cached_count"], result["fetched_count"]), (2, 1))
+        self.assertEqual(len(result["loaded"]), 2)
+        self.assertEqual(len(result["errors"]), 1)
+        messages = [item["message"] for item in app.session_state["retry_test_log"]]
+        self.assertTrue(any("Observation 1 : 1 produit(s)" in text and "SQLite" in text for text in messages))
+        self.assertTrue(any("Observation 2 : 0 produit(s)" in text and "SQLite" in text for text in messages))
+        self.assertTrue(any("Observation 3 : 1 produit(s)" in text and "MAST" in text for text in messages))
+        self.assertTrue(any("Observation 4 : échec MAST" in text for text in messages))
+        self.assertTrue(any("SQLite : lecture impossible pour 3" in text for text in messages))
+        self.assertTrue(any(
+            "4 observation(s) demandée(s), 3 traitée(s)" in text
+            and "2 produit(s) scientifique(s)" in text for text in messages
+        ))
+        self.assertEqual(sum("Bilan final :" in text for text in messages), 1)
+        self.assertGreater(
+            next(index for index, text in enumerate(messages) if "Bilan final :" in text),
+            next(index for index, text in enumerate(messages) if "Passage 5/5 terminé" in text),
+        )
+
+    def test_page_displays_product_selection_notices(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["products"] = [product("1")]
+        app.session_state["product_selection_notices"] = [
+            "Observation 2 : aucune exposition individuelle compatible."
+        ]
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Observation 2" in item.value for item in app.warning))
+
+    def test_completed_job_does_not_restore_outdated_products(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+        ]
+        app.session_state["observations"] = observations
+        app.session_state["selected_observation_ids"] = ["2"]
+        app.session_state["mast_products_job"] = {
+            "status": "completed",
+            "diagnostic_log": DiagnosticLog(),
+            "cancel_event": Event(),
+            "selected_ids": ["1"],
+            "selected_observations": observations[:1],
+            "coverage_reference": "1",
+            "extension_ids": [],
+            "products_context": (("1",), "1"),
+            "result": {
+                "loaded": [product("1")], "errors": [], "size_notices": [],
+                "cached_count": 0, "fetched_count": 1,
+            },
+            "finalized": False,
+        }
+        with patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.session_state.get("products", []))
+        self.assertTrue(any("sélection" in item.value for item in app.warning))
+
+    def test_grid_selection_loads_products_for_all_six_observations(self):
+        import streamlit as st
+
+        from core import database
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        extension = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
+        filters = ("F090W", "F200W", "F444W")
+        observations = [
+            observation(str(i + 1), filters[i % 3], reference if i < 3 else extension)
+            for i in range(6)
+        ]
+        app.session_state["observations"] = observations
+        app.session_state["selected_observation_ids"] = ["1", "2", "3"]
+        original_chart = st.altair_chart
+        clicks = []
+
+        def chart_with_click(*args, **kwargs):
+            chart = original_chart(*args, **kwargs)
+            if kwargs.get("on_select") == "rerun" and not clicks:
+                clicks.append(True)
+                return SimpleNamespace(selection={"cell_click": [{"cell": 47}]})
+            return chart
+
+        def fetch(obsid):
+            return [product(
+                obsid, f"jw02739001001_02105_0000{obsid}_nrcalong_i2d.fits"
+            )]
+
+        with TemporaryDirectory() as directory, \
+             patch.object(database, "DB_PATH", Path(directory) / "test.db"), \
+             patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)), \
+             patch("core.mast.get_products", side_effect=fetch) as fetch_products:
+            database.init_database()
+            search_id = database.save_search("target", 0.1, "JWST")
+            database.save_observations(search_id, observations)
+            with patch("ui.coverage.st.altair_chart", side_effect=chart_with_click):
+                app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state["selected_observation_ids"], list("123456"))
+            next(button for button in app.button if "Charger les produits des observations" in button.label).click().run()
+            job = app.session_state["mast_products_job"]
+            deadline = monotonic() + 10
+            while job["status"] == "running" and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual(job["status"], "completed")
+            app.run()
+            self.assertFalse(app.exception)
+            table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
+            self.assertEqual(set(table["Observation"]), set("123456"))
+            self.assertEqual(int(table["Télécharger"].sum()), 6)
+            self.assertEqual(fetch_products.call_count, 6)
+            for obsid in "123456":
+                obs = next(item for item in observations if item["obsid"] == obsid)
+                saved = database.get_observation_products(obsid, observation=obs)
+                self.assertEqual(len(saved), 1)
+                self.assertEqual(saved[0]["_obsid"], obsid)
+            fetch_products.reset_mock()
+            next(button for button in app.button if "Charger les produits des observations" in button.label).click().run()
+            job = app.session_state["mast_products_job"]
+            deadline = monotonic() + 10
+            while job["status"] == "running" and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual((job["result"]["cached_count"], job["result"]["fetched_count"]), (6, 0))
+            self.assertEqual(len(job["result"]["loaded"]), 6)
+            fetch_products.assert_not_called()
+            job["diagnostic_log"].drain()
+            self.assertTrue(any(
+                "Bilan final : 6 observation(s) demandée(s), 6 traitée(s)" in item["message"]
+                for item in job["diagnostic_log"].get_history()
+            ))
+            app.run()
+            self.assertFalse(app.exception)
+            table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
+            self.assertEqual(set(table["Observation"]), set("123456"))
+            self.assertEqual(int(table["Télécharger"].sum()), 6)
 
     def test_does_not_select_candidate_that_does_not_extend_selected_coverage(self):
         selected_observations = [

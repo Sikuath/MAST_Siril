@@ -24,24 +24,38 @@ def select_jwst_products(products, observations, reference_id, extension_ids=())
         base_observations = [
             obs for obs in observations
             if str(get_obsid(obs)) not in extension_ids
+            or str(get_obsid(obs)) == str(reference_id)
         ]
         extension_candidates = [
             obs for obs in jwst
             if str(get_obsid(obs)) in extension_ids
+            and str(get_obsid(obs)) != str(reference_id)
         ]
-        if base_observations and extension_candidates:
+        while base_observations and extension_candidates:
             try:
                 suggestions, _ = suggest_mosaic_observations(
                     base_observations, extension_candidates, reference_id
                 )
             except (ValueError, GEOSException) as exc:
                 notices.append(f"Présélection des extensions impossible : {exc}")
+                break
             else:
-                extending_ids = {
+                new_ids = {
                     str(get_obsid(item["observation"]))
                     for item in suggestions
                     if item["extension_percent"] > 0
                 }
+                if not new_ids:
+                    break
+                extending_ids.update(new_ids)
+                base_observations.extend(
+                    obs for obs in extension_candidates
+                    if str(get_obsid(obs)) in new_ids
+                )
+                extension_candidates = [
+                    obs for obs in extension_candidates
+                    if str(get_obsid(obs)) not in new_ids
+                ]
     try:
         reference, projected, errors = project_observations(observations, reference_id)
     except (ValueError, GEOSException) as exc:

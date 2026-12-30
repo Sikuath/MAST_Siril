@@ -1,4 +1,5 @@
 import sqlite3
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from time import perf_counter
 from collections import Counter
 from datetime import datetime, timedelta
@@ -97,7 +98,7 @@ def save_observation_selections(generation):
     st.session_state["preview_observation_index"] = table_state["preview_index"]
 
 def run_products_job(job):
-    """Récupère les produits MAST avec jusqu'à 5 passages automatiques."""
+    """Récupère les produits depuis SQLite ou MAST, avec jusqu'à cinq passages."""
 
     diagnostic_log = job["diagnostic_log"]
     cancel_event = job["cancel_event"]
@@ -105,22 +106,97 @@ def run_products_job(job):
     id_to_obs = job["id_to_obs"]
 
     MAX_PASSES = 5
+    MAX_WORKERS = 10
 
     loaded = []
     size_notices = []
     permanent_errors = []
     last_errors = {}
+    outcomes = {}
 
     cached_count = 0
     fetched_count = 0
     cancelled = False
 
-    # Au départ, toutes les observations doivent être traitées.
     pending_ids = list(selected_ids)
 
     diagnostic_log.info(
-        f"Démarrage du chargement de {len(selected_ids)} observation(s)."
+        f"Démarrage du chargement de {len(selected_ids)} observation(s) "
+        f"avec {MAX_WORKERS} workers maximum."
     )
+
+    def log_summary():
+        diagnostic_log.info("Récapitulatif final des observations demandées :")
+        for obsid in selected_ids:
+            obsid = str(obsid)
+            if obsid in outcomes:
+                source, count = outcomes[obsid]
+                diagnostic_log.info(
+                    f"Observation {obsid} : {count} produit(s) scientifique(s), "
+                    f"source {source}."
+                )
+            elif obsid in last_errors:
+                diagnostic_log.warning(
+                    f"Observation {obsid} : échec MAST, {last_errors[obsid]}."
+                )
+            elif obsid in missing_ids:
+                diagnostic_log.warning(f"Observation {obsid} : métadonnées introuvables.")
+            else:
+                diagnostic_log.warning(f"Observation {obsid} : non traitée.")
+        diagnostic_log.info(
+            f"Bilan final : {len(selected_ids)} observation(s) demandée(s), "
+            f"{len(outcomes)} traitée(s) "
+            f"({cached_count} SQLite, {fetched_count} MAST), "
+            f"{len(selected_ids) - len(outcomes)} non traitée(s) ou en échec ; "
+            f"{len(loaded)} produit(s) scientifique(s) récupéré(s)."
+        )
+
+    missing_ids = set()
+
+    def fetch_observation_products(obsid, obs):
+        """Récupère et filtre les produits d'une observation."""
+
+        observation_products = []
+        size_notices_local = []
+        size_unavailable = False
+
+        roman_primary = roman_primary_product(obs)
+
+        if roman_primary and not product_size(roman_primary):
+            try:
+                roman_primary["size"] = remote_product_size(
+                    roman_primary["dataURI"]
+                )
+            except (OSError, RuntimeError) as exc:
+                size_unavailable = True
+                size_notices_local.append(
+                    f"Taille indisponible pour "
+                    f"{roman_primary['productFilename']} : {exc}"
+                )
+
+        products_for_observation = (
+            [roman_primary]
+            if roman_primary
+            else get_products(obsid)
+        )
+
+        for product in products_for_observation:
+            image_product = prepare_science_image_product(product, obs)
+
+            if image_product is not None:
+                observation_products.append({
+                    **image_product,
+                    "_obsid": obsid,
+                    "_mission": obs.get("obs_collection", "MAST"),
+                    "_filters": obs.get("filters", ""),
+                })
+
+        return {
+            "products": observation_products,
+            "size_notices": size_notices_local,
+            "size_unavailable": size_unavailable,
+            "error": None,
+        }
 
     try:
         for pass_number in range(1, MAX_PASSES + 1):
@@ -141,6 +217,7 @@ def run_products_job(job):
             retry_ids = []
             pass_success = 0
             pass_failed = 0
+            observations_to_fetch = []
 
             for index, obsid in enumerate(pending_ids, start=1):
 
@@ -152,40 +229,14 @@ def run_products_job(job):
 
                 diagnostic_log.info(
                     f"Observation {obsid} : "
-                    f"traitement {index}/{len(pending_ids)} "
+                    f"préparation {index}/{len(pending_ids)} "
                     f"(passage {pass_number}/{MAX_PASSES})."
                 )
-
-                try:
-                    cached_products = get_observation_products(obsid)
-                except sqlite3.Error as exc:
-                    cached_products = None
-                    size_notices.append(
-                        f"SQLite : lecture du cache impossible pour {obsid} : {exc}"
-                    )
-                    diagnostic_log.warning(
-                        f"Cache SQLite indisponible pour {obsid} : {exc}"
-                    )
-
-                if cached_products is not None:
-                    cached_count += 1
-                    pass_success += 1
-                    last_errors.pop(obsid, None)
-
-                    loaded.extend(
-                        dict(product) for product in cached_products
-                    )
-
-                    diagnostic_log.success(
-                        f"Observation {obsid} : "
-                        f"{len(cached_products)} produit(s) "
-                        "réutilisé(s) depuis SQLite."
-                    )
-                    continue
 
                 obs = id_to_obs.get(obsid)
 
                 if obs is None:
+                    missing_ids.add(obsid)
                     permanent_errors.append(
                         f"Observation {obsid} : métadonnées introuvables."
                     )
@@ -194,104 +245,179 @@ def run_products_job(job):
                     )
                     continue
 
-                observation_products = []
-                size_unavailable = False
-
-                try:
-                    roman_primary = roman_primary_product(obs)
-
-                    if roman_primary and not product_size(roman_primary):
-                        try:
-                            roman_primary["size"] = remote_product_size(
-                                roman_primary["dataURI"]
-                            )
-                        except (OSError, RuntimeError) as exc:
-                            size_unavailable = True
-                            size_notices.append(
-                                "Taille indisponible pour "
-                                f"{roman_primary['productFilename']} : {exc}"
-                            )
-                            diagnostic_log.warning(
-                                f"Taille indisponible pour "
-                                f"{roman_primary['productFilename']} : {exc}"
-                            )
-
-                    products_for_observation = (
-                        [roman_primary]
-                        if roman_primary
-                        else get_products(obsid)
-                    )
-
-                    for product in products_for_observation:
-                        image_product = prepare_science_image_product(
-                            product, obs
-                        )
-
-                        if image_product is not None:
-                            observation_products.append({
-                                **image_product,
-                                "_obsid": obsid,
-                                "_mission": obs.get(
-                                    "obs_collection", "MAST"
-                                ),
-                                "_filters": obs.get("filters", ""),
-                            })
-
-                except RuntimeError as exc:
-                    pass_failed += 1
-                    retry_ids.append(obsid)
-                    last_errors[obsid] = str(exc)
-
-                    diagnostic_log.error(
-                        f"Observation {obsid} : erreur MAST : {exc}"
-                    )
-
+                cached_products = None
+                if pass_number == 1:
                     try:
-                        mark_product_query_error(obsid, str(exc))
-                    except sqlite3.Error as db_exc:
-                        size_notices.append(
-                            f"SQLite : erreur non enregistrée "
-                            f"pour {obsid} : {db_exc}"
+                        cached_products = get_observation_products(obsid, observation=obs)
+                    except (sqlite3.Error, TypeError, ValueError, OSError) as exc:
+                        notice = (
+                            f"SQLite : lecture impossible pour {obsid} : {exc}. "
+                            "Interrogation de MAST."
                         )
-                        diagnostic_log.warning(
-                            f"SQLite : impossible d'enregistrer "
-                            f"l'erreur pour {obsid} : {db_exc}"
-                        )
-
-                else:
-                    fetched_count += 1
+                        size_notices.append(notice)
+                        diagnostic_log.warning(notice)
+                if cached_products is not None:
+                    loaded.extend(cached_products)
+                    cached_count += 1
                     pass_success += 1
-                    last_errors.pop(obsid, None)
-
-                    loaded.extend(observation_products)
-
+                    outcomes[obsid] = ("SQLite", len(cached_products))
                     diagnostic_log.success(
-                        f"Observation {obsid} : "
-                        f"{len(observation_products)} "
-                        "produit(s) scientifique(s) récupéré(s)."
+                        f"Observation {obsid} : {len(cached_products)} "
+                        "produit(s) scientifique(s) réutilisé(s) depuis SQLite."
                     )
+                    if not cached_products:
+                        size_notices.append(
+                            f"Observation {obsid} : aucun produit "
+                            "scientifique compatible trouvé (cache SQLite)."
+                        )
+                    continue
 
-                    if not size_unavailable:
+                observations_to_fetch.append((obsid, obs))
+
+            # Les observations en cache ont été traitées.
+            # En cas d'annulation, aucune nouvelle requête n'est lancée.
+            if not cancelled and observations_to_fetch:
+
+                diagnostic_log.info(
+                    f"Récupération MAST : {len(observations_to_fetch)} "
+                    f"observation(s), jusqu'à {MAX_WORKERS} requêtes simultanées."
+                )
+
+                with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+
+                    pending_fetches = iter(observations_to_fetch)
+                    futures = {}
+
+                    def submit_next():
+                        if cancel_event.is_set():
+                            return False
+
                         try:
-                            save_observation_products(
-                                obsid, observation_products
-                            )
-                        except (
-                            sqlite3.Error,
-                            TypeError,
-                            ValueError,
-                            OSError,
-                        ) as exc:
-                            size_notices.append(
-                                f"SQLite : observation {obsid} "
-                                f"non enregistrée : {exc}"
-                            )
-                            diagnostic_log.warning(
-                                f"SQLite : sauvegarde impossible "
-                                f"pour {obsid} : {exc}"
-                            )
+                            obsid, obs = next(pending_fetches)
+                        except StopIteration:
+                            return False
 
-            # On conserve les observations qui restent à retenter.
+                        diagnostic_log.info(
+                            f"Observation {obsid} : requête MAST lancée."
+                        )
+
+                        future = executor.submit(
+                            fetch_observation_products,
+                            obsid,
+                            obs,
+                        )
+                        futures[future] = obsid
+                        return True
+
+                    # Remplit les cinq emplacements disponibles.
+                    for _ in range(MAX_WORKERS):
+                        if not submit_next():
+                            break
+
+                    # Récupère chaque résultat dès qu'il est disponible.
+                    while futures:
+
+                        done, _ = wait(
+                            futures,
+                            timeout=0.2,
+                            return_when=FIRST_COMPLETED,
+                        )
+
+                        if not done:
+                            continue
+
+                        for future in done:
+                            obsid = futures.pop(future)
+
+                            try:
+                                result = future.result()
+
+                            except RuntimeError as exc:
+                                pass_failed += 1
+                                retry_ids.append(obsid)
+                                last_errors[obsid] = str(exc)
+
+                                diagnostic_log.error(
+                                    f"Observation {obsid} : "
+                                    f"erreur MAST : {exc}"
+                                )
+
+                                try:
+                                    mark_product_query_error(obsid, str(exc))
+                                except sqlite3.Error as db_exc:
+                                    size_notices.append(
+                                        f"SQLite : erreur non enregistrée "
+                                        f"pour {obsid} : {db_exc}"
+                                    )
+                                    diagnostic_log.warning(
+                                        f"SQLite : impossible d'enregistrer "
+                                        f"l'erreur pour {obsid} : {db_exc}"
+                                    )
+
+                                continue
+
+                            observation_products = result["products"]
+                            observation_size_notices = result["size_notices"]
+                            size_unavailable = result["size_unavailable"]
+
+                            size_notices.extend(observation_size_notices)
+
+                            for notice in observation_size_notices:
+                                diagnostic_log.warning(notice)
+
+                            fetched_count += 1
+                            pass_success += 1
+                            last_errors.pop(obsid, None)
+
+                            loaded.extend(observation_products)
+                            outcomes[obsid] = ("MAST", len(observation_products))
+
+                            if observation_products:
+                                diagnostic_log.success(
+                                    f"Observation {obsid} : "
+                                    f"{len(observation_products)} "
+                                    "produit(s) scientifique(s) récupéré(s)."
+                                )
+                            else:
+                                notice = (
+                                    f"Observation {obsid} : aucun produit "
+                                    "scientifique compatible trouvé."
+                                )
+                                size_notices.append(notice)
+                                diagnostic_log.warning(notice)
+
+                            # Sauvegarde SQLite dans le thread principal.
+                            if not size_unavailable:
+                                try:
+                                    save_observation_products(
+                                        obsid,
+                                        observation_products,
+                                        observation=id_to_obs[obsid],
+                                    )
+                                except (
+                                    sqlite3.Error,
+                                    TypeError,
+                                    ValueError,
+                                    OSError,
+                                ) as exc:
+                                    size_notices.append(
+                                        f"SQLite : observation {obsid} "
+                                        f"non enregistrée : {exc}"
+                                    )
+                                    diagnostic_log.warning(
+                                        f"SQLite : sauvegarde impossible "
+                                        f"pour {obsid} : {exc}"
+                                    )
+
+                        # Ne lance pas de nouvelles requêtes après annulation.
+                        if not cancel_event.is_set():
+                            while len(futures) < MAX_WORKERS:
+                                if not submit_next():
+                                    break
+
+                    if cancel_event.is_set():
+                        cancelled = True
+
             pending_ids = retry_ids
 
             diagnostic_log.info(
@@ -303,10 +429,16 @@ def run_products_job(job):
             if cancelled:
                 break
 
-        # Bilan final : seules les erreurs encore présentes sont conservées.
+        if cancel_event.is_set():
+            cancelled = True
         errors = permanent_errors + [
-            f"Observation {obsid} : échec après "
-            f"{MAX_PASSES} passages. Dernière erreur MAST : {error}"
+            f"Observation {obsid} : "
+            + (
+                "dernière erreur MAST avant interruption : "
+                if cancelled
+                else f"échec après {MAX_PASSES} passages. Dernière erreur MAST : "
+            )
+            + error
             for obsid, error in last_errors.items()
         ]
 
@@ -318,8 +450,7 @@ def run_products_job(job):
             "fetched_count": fetched_count,
         }
 
-        if cancel_event.is_set():
-            cancelled = True
+        log_summary()
 
         if cancelled:
             diagnostic_log.warning(
@@ -343,7 +474,6 @@ def run_products_job(job):
             job["status"] = "completed"
 
     except Exception as exc:
-        # Préserve les résultats déjà obtenus avant l'erreur.
         job["result"] = {
             "loaded": loaded,
             "size_notices": size_notices,
@@ -358,6 +488,7 @@ def run_products_job(job):
         diagnostic_log.error(
             f"Erreur inattendue pendant le chargement des produits : {exc}"
         )
+        log_summary()
         job["error"] = str(exc)
         job["status"] = "error"
 
@@ -668,7 +799,7 @@ def render_mast_search_status():
     st.rerun()
 
 @st.fragment(run_every="1s")
-def render_products_status():
+def render_products_status(products_context):
     """Actualise le terminal et finalise le chargement des produits."""
 
     job = st.session_state.get("mast_products_job")
@@ -725,12 +856,26 @@ def render_products_status():
     if job.get("finalized"):
         return
 
+    if job["products_context"] != products_context:
+        job["finalized"] = True
+        st.warning(
+            "La sélection ou la zone de référence a changé pendant le chargement. "
+            "Rechargez les produits pour la sélection actuelle."
+        )
+        return
+
     result = job["result"]
 
     if result is None:
         return
 
     loaded = result["loaded"]
+    print("OBSERVATIONS DANS LES PRODUITS :", sorted({
+        str(product.get("_obsid"))
+        for product in loaded
+    }))
+    print("NOMBRE TOTAL DE PRODUITS :", len(loaded))
+    print("ERREURS DU JOB :", result["errors"])
     errors = result["errors"]
     size_notices = result["size_notices"]
 
@@ -760,6 +905,7 @@ def render_products_status():
     st.session_state["products"] = loaded
     st.session_state["products_key"] = ",".join(job["selected_ids"])
     st.session_state["products_selection_context"] = job["products_context"]
+    st.session_state["workflow_observation_ids"] = list(job["selected_ids"])
     st.session_state["product_selection_notices"] = notices
 
     st.session_state["products_revision"] = (
@@ -788,7 +934,7 @@ def render_products_status():
     if loaded:
         st.success(
             f"{len(loaded)} produit(s) chargé(s). "
-            f"{len(job['selected_ids']) - len(errors)}/"
+            f"{result['cached_count'] + result['fetched_count']}/"
             f"{len(job['selected_ids'])} observations traitées."
         )
     elif not errors:
@@ -832,7 +978,9 @@ def render_pending_download():
 
 
 @st.fragment(run_every="1s")
-def render_download_controls(products, selected_indices, root, target):
+def render_download_controls(
+    products, selected_indices, root, target, observation_ids
+):
     job = st.session_state.get("download_job")
     state = job.snapshot() if job else None
     running = bool(state and state["status"] == "running")
@@ -854,8 +1002,31 @@ def render_download_controls(products, selected_indices, root, target):
         if not selected_indices:
             st.warning("Cochez au moins un produit.")
         else:
+            selected_observations_in_workflow = [
+                str(obsid) for obsid in observation_ids
+            ]
+
+            product_obsids = {
+                str(products[index].get("_obsid", ""))
+                for index in selected_indices
+            }
+
+            missing_observations = (
+                set(selected_observations_in_workflow) - product_obsids
+            )
+
+            if missing_observations:
+                st.warning(
+                    "Certaines observations du tableau 1 ne sont pas "
+                    "représentées dans les produits téléchargés : "
+                    + ", ".join(sorted(missing_observations))
+                )
+
             job = start_download(
-                [products[index] for index in selected_indices], root, target, parallel=parallel
+                [products[index] for index in selected_indices],
+                root,
+                target,
+                parallel=parallel,
             )
             state = job.snapshot()
             running = state["status"] == "running"
@@ -1011,6 +1182,9 @@ def render():
         previous_job = st.session_state.get("mast_search_job")
         if previous_job:
             previous_job["cancellation"].cancel()
+        previous_products_job = st.session_state.pop("mast_products_job", None)
+        if previous_products_job and previous_products_job["status"] == "running":
+            previous_products_job["cancel_event"].set()
         st.session_state["observations"] = []
         st.session_state["products"] = []
         st.session_state["mosaic_proposal_history"] = {}
@@ -1109,6 +1283,7 @@ def render():
                 on_change=partial(save_observation_selections, editor_generation),
             )
         selected_ids = st.session_state.get("selected_observation_ids", [])
+        st.write("DEBUG — sélection Python :", selected_ids)
         preview_index = st.session_state.get("preview_observation_index", 0)
         selected_id = str(get_obsid(observations[preview_index]))
         with preview_col:
@@ -1161,7 +1336,8 @@ def render():
             else:
                 # Nouveau journal indépendant de celui de la recherche.
                 st.session_state["products_diagnostic_history"] = []
-
+                print("OBSERVATIONS ENVOYÉES AU JOB PRODUITS :", selected_ids)
+                print("SÉLECTION SESSION STATE :", st.session_state.get("selected_observation_ids", []))
                 job = {
                     "status": "running",
                     "diagnostic_log": DiagnosticLog(),
@@ -1182,7 +1358,10 @@ def render():
                     "result": None,
                     "finalized": False,
                 }
-
+                print("OBSERVATIONS DU JOB :", [
+                    str(get_obsid(obs))
+                    for obs in job["selected_observations"]
+                ])
                 st.session_state["mast_products_job"] = job
 
                 threading.Thread(
@@ -1192,9 +1371,11 @@ def render():
                 ).start()
 
         # Deuxième terminal Matrix : actualisation automatique.
-        render_products_status()
+        render_products_status(products_context)
 
     products = st.session_state.get("products", [])
+    for notice in st.session_state.get("product_selection_notices", []):
+        st.warning(notice)
     selected_indices = []
     if products:
         st.subheader("Images scientifiques disponibles")
@@ -1285,11 +1466,12 @@ def render():
         )
 
     render_download_controls(
-        products,
-        selected_indices,
-        st.session_state.get("download_root", default_directory),
-        st.session_state.get("canonical", "cible"),
-    )
+    products,
+    selected_indices,
+    st.session_state.get("download_root", default_directory),
+    st.session_state.get("canonical", "cible"),
+    st.session_state.get("workflow_observation_ids", []),
+)
 
     data_root = Path(
         st.session_state.get("download_root", default_directory)

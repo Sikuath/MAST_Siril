@@ -67,6 +67,18 @@ def coverage_group(observation):
         values.append(value)
     return " · ".join((filter_name(observation), *values))
 
+def coverage_context(observation):
+    """Identifie le contexte commun indépendamment du filtre."""
+    fields = ("obs_collection", "instrument_name", "target_name")
+    values = []
+
+    for field in fields:
+        value = str(observation.get(field) or "").strip().upper()
+        if value in {"", "UNKNOWN", "NONE", "N/A"}:
+            value = f"{field} inconnu (observation {get_obsid(observation)})"
+        values.append(value)
+
+    return tuple(values)
 
 def projection_center(points):
     coordinates = SkyCoord(ra=points[:, 0] * u.deg, dec=points[:, 1] * u.deg)
@@ -186,10 +198,11 @@ def matching_candidate_ids(
         for field in ("filters", "obs_collection", "instrument_name", "target_name")
     ) or not selected_filters:
         return {obsid}
-    selected_groups = {coverage_group(item) for item in observations}
+    selected_contexts = {coverage_context(item) for item in observations}
+
     matching = [
         candidate for candidate in candidates
-        if coverage_group(candidate) in selected_groups
+        if coverage_context(candidate) in selected_contexts
         and candidate_filter_tokens(candidate)
         and candidate_filter_tokens(candidate).isdisjoint(selected_filters)
     ]

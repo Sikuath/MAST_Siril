@@ -56,6 +56,22 @@ distincte.
 ## Charger et télécharger les produits
 
 Après avoir coché les observations, chargez leurs produits.
+Pour JWST, les expositions admissibles des extensions successives sont
+présélectionnées même lorsqu'une extension ne touche que la précédente.
+Vérifiez les avertissements et les cases du tableau : une observation peut
+ne fournir aucun produit compatible ou ne pas être présélectionnée.
+Si la sélection ou la référence change pendant le chargement, rechargez les
+produits pour la sélection actuelle.
+
+Une observation peut correspondre à plusieurs fichiers : leur nombre ne
+correspond donc pas nécessairement au nombre d'observations cochées. Après la
+mise à jour de la base SQLite, les anciens résultats de produits sont conservés
+mais leur cache est invalidé, car certaines associations pouvaient manquer.
+Les produits sont réutilisés depuis SQLite pendant 30 jours lorsque les
+métadonnées de l'observation sont inchangées ; sinon MAST est interrogé.
+Les caches créés avant cette vérification seront rechargés une première fois.
+Le terminal présente un bilan par observation et indique les résultats issus
+de SQLite, ceux récupérés auprès de MAST et les éventuels échecs.
 Se référer à la documentation télescope pour cette partie
 
  La suite du flux est décrite dans [Mosaïques](https://github.com/Sikuath/MAST_Siril/blob/main/documentation/mosaique.md).

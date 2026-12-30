@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "mast_siril.db"
 
-DATABASE_VERSION = 2
+DATABASE_VERSION = 4
 PRODUCT_CACHE_TTL_DAYS = 30
 
 
@@ -120,7 +120,7 @@ def init_database() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS products (
-                product_id TEXT PRIMARY KEY,
+                product_id TEXT NOT NULL,
                 obsid TEXT NOT NULL,
                 product_filename TEXT,
                 product_type TEXT,
@@ -129,6 +129,8 @@ def init_database() -> None:
                 metadata_json TEXT NOT NULL,
                 first_seen TEXT NOT NULL,
                 last_checked TEXT NOT NULL,
+
+                PRIMARY KEY (obsid, product_id),
 
                 FOREIGN KEY (obsid)
                     REFERENCES observations(obsid)
@@ -140,6 +142,7 @@ def init_database() -> None:
                 checked_at TEXT,
                 last_attempt_at TEXT,
                 last_error TEXT,
+                observation_metadata_json TEXT,
                 FOREIGN KEY (obsid) REFERENCES observations(obsid)
                     ON DELETE CASCADE
             );
@@ -156,6 +159,47 @@ def init_database() -> None:
             CREATE INDEX IF NOT EXISTS idx_searches_target
                 ON searches(target);
         """)
+
+        connection.execute("BEGIN IMMEDIATE")
+        query_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(product_queries)")
+        }
+        if "observation_metadata_json" not in query_columns:
+            connection.execute(
+                "ALTER TABLE product_queries ADD COLUMN observation_metadata_json TEXT"
+            )
+        product_columns = connection.execute("PRAGMA table_info(products)").fetchall()
+        primary_key = [
+            row["name"] for row in sorted(product_columns, key=lambda row: row["pk"])
+            if row["pk"]
+        ]
+        if primary_key == ["product_id"]:
+            connection.execute("""
+                CREATE TABLE products_by_observation (
+                    product_id TEXT NOT NULL,
+                    obsid TEXT NOT NULL,
+                    product_filename TEXT,
+                    product_type TEXT,
+                    data_uri TEXT,
+                    size_bytes INTEGER,
+                    metadata_json TEXT NOT NULL,
+                    first_seen TEXT NOT NULL,
+                    last_checked TEXT NOT NULL,
+                    PRIMARY KEY (obsid, product_id),
+                    FOREIGN KEY (obsid) REFERENCES observations(obsid)
+                        ON DELETE CASCADE
+                )
+            """)
+            connection.execute("""
+                INSERT INTO products_by_observation
+                SELECT product_id, obsid, product_filename, product_type, data_uri,
+                       size_bytes, metadata_json, first_seen, last_checked
+                FROM products
+            """)
+            connection.execute("DROP TABLE products")
+            connection.execute("ALTER TABLE products_by_observation RENAME TO products")
+            connection.execute("CREATE INDEX idx_products_obsid ON products(obsid)")
+            connection.execute("UPDATE product_queries SET checked_at = NULL")
 
         connection.execute("""
             CREATE TABLE IF NOT EXISTS database_metadata (
@@ -545,6 +589,8 @@ def get_recent_searches(limit: int = 20) -> list[dict]:
 def get_observation_products(
     obsid: str,
     max_age_days: int = PRODUCT_CACHE_TTL_DAYS,
+    *,
+    observation: dict | None = None,
 ) -> list[dict] | None:
     """
     Retourne les produits en cache si la recherche est récente.
@@ -558,7 +604,7 @@ def get_observation_products(
     with database_connection() as connection:
         query = connection.execute(
             """
-            SELECT checked_at
+            SELECT checked_at, observation_metadata_json
             FROM product_queries
             WHERE obsid = ?
             """,
@@ -568,7 +614,14 @@ def get_observation_products(
         if not query or not query["checked_at"]:
             return None
 
+        if observation is not None:
+            metadata = json.dumps(observation, ensure_ascii=False, default=str, sort_keys=True)
+            if query["observation_metadata_json"] != metadata:
+                return None
+
         checked_at = datetime.fromisoformat(query["checked_at"])
+        if checked_at.tzinfo is None:
+            raise ValueError(f"Date de cache invalide pour l'observation {obsid}.")
         expiration = datetime.now(timezone.utc) - timedelta(
             days=max_age_days
         )
@@ -585,12 +638,20 @@ def get_observation_products(
             (str(obsid),),
         ).fetchall()
 
-    return [json.loads(row["metadata_json"]) for row in rows]
+    products = [json.loads(row["metadata_json"]) for row in rows]
+    if observation is not None and any(
+        not isinstance(product, dict) or str(product.get("_obsid")) != str(obsid)
+        for product in products
+    ):
+        raise ValueError(f"Produits en cache invalides pour l'observation {obsid}.")
+    return products
 
 
 def save_observation_products(
     obsid: str,
     products: list[dict],
+    *,
+    observation: dict | None = None,
 ) -> int:
     """
     Enregistre les produits d'une observation.
@@ -604,7 +665,12 @@ def save_observation_products(
 
     obsid = str(obsid)
     now = datetime.now(timezone.utc).isoformat()
+    observation_metadata = (
+        json.dumps(observation, ensure_ascii=False, default=str, sort_keys=True)
+        if observation is not None else None
+    )
     saved = 0
+    seen_product_ids = set()
 
     with database_connection() as connection:
         # Remplacement des produits précédemment enregistrés.
@@ -633,6 +699,11 @@ def save_observation_products(
                 ).hexdigest()
 
             product_id = str(product_id)
+            if product_id in seen_product_ids:
+                raise ValueError(
+                    f"Produit {product_id} dupliqué pour l'observation {obsid}."
+                )
+            seen_product_ids.add(product_id)
 
             connection.execute(
                 """
@@ -648,8 +719,7 @@ def save_observation_products(
                     last_checked
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(product_id) DO UPDATE SET
-                    obsid = excluded.obsid,
+                ON CONFLICT(obsid, product_id) DO UPDATE SET
                     product_filename = excluded.product_filename,
                     product_type = excluded.product_type,
                     data_uri = excluded.data_uri,
@@ -675,15 +745,16 @@ def save_observation_products(
         connection.execute(
             """
             INSERT INTO product_queries (
-                obsid, checked_at, last_attempt_at, last_error
+                obsid, checked_at, last_attempt_at, last_error, observation_metadata_json
             )
-            VALUES (?, ?, ?, NULL)
+            VALUES (?, ?, ?, NULL, ?)
             ON CONFLICT(obsid) DO UPDATE SET
                 checked_at = excluded.checked_at,
                 last_attempt_at = excluded.last_attempt_at,
-                last_error = NULL
+                last_error = NULL,
+                observation_metadata_json = excluded.observation_metadata_json
             """,
-            (obsid, now, now),
+            (obsid, now, now, observation_metadata),
         )
 
     return saved
