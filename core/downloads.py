@@ -15,7 +15,6 @@ from telescope.ROMAN.download_ROMAN import is_asdf_product
 
 PENDING_DOWNLOAD_FILE = Path.home() / ".mast_siril" / "pending_download.json"
 MAX_PARALLEL_DOWNLOADS = 100
-MAX_PARALLEL_ROMAN_DOWNLOADS = 4
 _active_jobs = set()
 _roman_conversion_lock = threading.Semaphore(1)
 
@@ -185,13 +184,6 @@ class DownloadJob:
                     self._download_one(*item)
 
             max_workers = MAX_PARALLEL_DOWNLOADS if self.parallel else 1
-            if self.parallel and any(
-                telescope_key(
-                    product.get("_mission") or product.get("obs_collection")
-                ) == "Roman"
-                for product in self.products
-            ):
-                max_workers = min(max_workers, MAX_PARALLEL_ROMAN_DOWNLOADS)
             workers = min(max_workers, len(self.products))
             if workers:
                 with ThreadPoolExecutor(max_workers=workers) as executor:

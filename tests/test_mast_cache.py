@@ -75,6 +75,7 @@ class MastCacheTests(unittest.TestCase):
     def make_app(self, selected):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
+        app.session_state["observation_types_auto_started"] = True
         app.session_state["observations"] = [
             observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
             {**observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),

@@ -497,9 +497,10 @@ def search_observations(
     )
 
 
-def get_products(obsid):
+def get_products(obsid, cancellation=None):
     return mast_request(
         "Mast.Caom.Products", {"obsid": obsid},
+        cancellation=cancellation,
         request_timeout=30, total_timeout=120,
     )
 
@@ -548,6 +549,27 @@ def prepare_science_image_product(product, observation):
     ):
         return None
     return enriched_product
+
+
+def science_image_product_type(product):
+    filename = str(product.get("productFilename") or "").lower().removesuffix(".gz")
+    mission = telescope_key(product.get("obs_collection"))
+    suffixes = {
+        "Roman": ("cal", "coadd"),
+        "JWST": ("cal", "i2d"),
+        "HST": ("drc", "drz", "drw", "flc", "flt"),
+    }
+    for kind in suffixes.get(mission, ()):
+        if filename.endswith((f"_{kind}.fits", f"_{kind}.asdf")):
+            return kind.upper()
+    subgroup = str(product.get("productSubGroupDescription") or "").strip().upper()
+    if subgroup and subgroup not in {"SCIENCE", "UNKNOWN", "NONE"}:
+        return subgroup
+    if filename.endswith(".fits"):
+        return "FITS (type non précisé)"
+    if filename.endswith(".asdf"):
+        return "ASDF (type non précisé)"
+    return "Type non précisé"
 
 
 def roman_primary_product(observation):

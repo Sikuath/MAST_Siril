@@ -18,6 +18,25 @@ class ProductDatabaseTests(unittest.TestCase):
         search_id = database.save_search("target", 0.1, "JWST")
         database.save_observations(search_id, [{"obsid": "1"}, {"obsid": "2"}])
 
+    def test_file_types_persist_with_matching_metadata_and_expire(self):
+        observation = {"obsid": "1", "filters": "F090W"}
+        database.save_observation_file_types("1", observation, "CAL, COADD")
+        database.init_database()
+        self.assertEqual(database.get_observation_file_types("1", observation), "CAL, COADD")
+        self.assertIsNone(database.get_observation_file_types(
+            "1", {**observation, "filters": "F200W"}
+        ))
+        self.assertIsNone(database.get_observation_file_types("1", observation, -1))
+
+    def test_file_type_table_is_added_without_losing_existing_observations(self):
+        with database.database_connection() as connection:
+            connection.execute("DROP TABLE observation_file_types")
+        database.init_database()
+        database.save_observation_file_types("1", {"obsid": "1"}, "CAL")
+        self.assertEqual(database.get_observation_file_types("1", {"obsid": "1"}), "CAL")
+        with database.database_connection() as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 2)
+
     def test_shared_product_remains_associated_with_each_observation(self):
         first = {"dataURI": "mast:JWST/product/shared.fits", "_obsid": "1"}
         second = {**first, "_obsid": "2"}

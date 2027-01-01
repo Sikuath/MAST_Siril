@@ -2,15 +2,17 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 from shapely.errors import GEOSException
-from shapely.geometry import Point, box
+from shapely.geometry import box
 from shapely.strtree import STRtree
 
 from core.coverage import (
     calculate_coverage,
+    candidate_filter_tokens,
     coverage_group,
     matching_candidate_ids,
     parse_region,
     project_observations,
+    project_region,
     projection_center,
     suggest_mosaic_observations,
 )
@@ -89,35 +91,71 @@ def coverage_cells(bounds):
     ]
 
 
-def nearest_candidate_group(observations, suggestions, reference_id, cell):
-    proposed = {str(get_obsid(item["observation"])): item["observation"] for item in suggestions}
-    if not proposed:
-        return set()
-    pool = {str(get_obsid(item)): item for item in [*observations, *proposed.values()]}
-    _, projected, _ = project_observations(list(pool.values()), reference_id)
+def cell_candidate_groups(observations, candidates, reference_id, cell, existing_groups=()):
+    selected_filters = {
+        tokens for obs in observations
+        if len(tokens := candidate_filter_tokens(obs)) == 1
+    }
+    pool = {
+        str(get_obsid(obs)): obs for obs in candidates
+        if candidate_filter_tokens(obs) in selected_filters
+    }
+    pool.update({str(get_obsid(obs)): obs for obs in observations})
+    _, projected, errors = project_observations(list(pool.values()), reference_id)
     area = box(cell["x"], cell["y"], cell["x2"], cell["y2"])
-    ids = [
-        obsid for obsid in proposed if obsid in projected
-        and projected[obsid].intersection(area).area > 0
-    ]
+    matching = {
+        obsid: candidate_filter_tokens(obs)
+        for obsid, obs in pool.items()
+        if len(candidate_filter_tokens(obs)) == 1 and obsid in projected
+        and projected[obsid].intersection(area).area >= (1 - 1e-8) * area.area
+    }
+    ids = sorted(matching)
     if not ids:
-        return set()
-    center = Point((cell["x"] + cell["x2"]) / 2, (cell["y"] + cell["y2"]) / 2)
-    proximity = {obsid: projected[obsid].centroid.distance(center) for obsid in ids}
+        return [], errors
     tree = STRtree([projected[obsid] for obsid in ids])
-    groups = []
-    for obsid in ids:
-        nearby = [proposed[ids[index]] for index in tree.query(projected[obsid])]
-        matches = matching_candidate_ids(
-            proposed[obsid], nearby, reference_id, observations,
-            projected=projected, proximity=proximity,
-        )
-        if len(matches) == 3:
-            groups.append(matches)
-    return min(
-        groups, key=lambda group: (sum(proximity[obsid] for obsid in group), tuple(sorted(group))),
-        default=set(),
-    )
+    neighbors = [set() for _ in ids]
+    for anchor_index, anchor_id in enumerate(ids):
+        anchor = projected[anchor_id]
+        anchor_tokens = matching[anchor_id]
+        for index in tree.query(anchor):
+            if index <= anchor_index:
+                continue
+            obsid = ids[index]
+            if not anchor_tokens.isdisjoint(matching[obsid]):
+                continue
+            geometry = projected[obsid]
+            overlap = anchor.intersection(geometry).area
+            if (
+                overlap >= (0.99 - 1e-8) * anchor.area
+                and overlap >= (0.99 - 1e-8) * geometry.area
+            ):
+                neighbors[anchor_index].add(index)
+                neighbors[index].add(anchor_index)
+    selected_ids = {str(get_obsid(obs)) for obs in observations}
+    existing = {frozenset(group) for group in existing_groups}
+    assigned = set().union(*existing)
+    center = area.centroid
+    distance = {obsid: projected[obsid].centroid.distance(center) for obsid in ids}
+    best = None
+    best_rank = None
+    for index, adjacent in enumerate(neighbors):
+        for other in sorted(adjacent):
+            if other <= index:
+                continue
+            for third in sorted(adjacent & neighbors[other]):
+                if third <= other:
+                    continue
+                group = (ids[index], ids[other], ids[third])
+                if set(group) & assigned and frozenset(group) not in existing:
+                    continue
+                rank = (
+                    -sum(obsid in selected_ids for obsid in group),
+                    sum(distance[obsid] for obsid in group),
+                    group,
+                )
+                if best_rank is None or rank < best_rank:
+                    best, best_rank = group, rank
+    return ([best] if best else []), errors
 
 
 def coverage_chart(
@@ -200,6 +238,94 @@ def coverage_chart(
     )
 
 
+def render_product_coverage(
+    observations, represented_ids, reference_id, has_selected_products, unlinked_count=0,
+):
+    st.subheader("🗺️ Couverture estimée des produits sélectionnés")
+    st.caption(
+        "Cette grille utilise les empreintes des observations associées aux produits cochés. "
+        "Elle ne représente pas nécessairement les contours ni les pixels réels des fichiers."
+    )
+    if not has_selected_products:
+        st.info("Cochez au moins un produit pour afficher sa couverture estimée.")
+        return
+
+    if unlinked_count:
+        st.warning(
+            f"{unlinked_count} produit(s) sélectionné(s) sans observation associée : "
+            "leur couverture est indéterminée."
+        )
+    selected = [
+        obs for obs in observations if str(get_obsid(obs)) in represented_ids
+    ]
+    missing = represented_ids - {str(get_obsid(obs)) for obs in selected}
+    if missing:
+        st.warning(
+            "Observations associées introuvables pour la grille : "
+            + ", ".join(sorted(missing))
+        )
+    if not selected:
+        st.warning("Aucune observation associée aux produits sélectionnés n'est disponible.")
+        return
+
+    ordered = sorted(selected, key=lambda obs: str(get_obsid(obs)) != str(reference_id))
+    for obs in ordered:
+        try:
+            points = parse_region(obs.get("s_region"))
+            project_region(points, projection_center(points))
+        except (ValueError, GEOSException):
+            continue
+        reference_id = str(get_obsid(obs))
+        break
+    else:
+        st.warning("Aucune empreinte valide ne permet d'afficher la grille des produits.")
+        return
+
+    try:
+        reference, filters, common, errors = calculate_coverage(selected, reference_id)
+    except (ValueError, GEOSException) as exc:
+        st.error(f"Couverture des produits impossible à calculer : {exc}")
+        return
+    if errors:
+        st.warning(
+            "Empreintes indisponibles ou invalides pour les observations : "
+            + ", ".join(f"{obsid} ({error})" for obsid, error in errors.items())
+        )
+    st.caption(
+        f"Référence : observation {reference_id}. Contours colorés : groupes représentés ; "
+        "blanc pointillé : référence ; jaune : zone commune connue."
+    )
+    show_background = st.checkbox(
+        "Afficher le fond de ciel DSS sur la grille des produits",
+        value=True,
+        key="product_coverage_dss_background",
+    )
+    background = None
+    if show_background:
+        st.caption(
+            "Fond indicatif DSS2 rouge, fourni par STScI/MAST ; "
+            "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) "
+            "et [titulaires des droits](https://archive.stsci.edu/publishing/data-use)."
+        )
+        try:
+            reference_obs = next(obs for obs in selected if str(get_obsid(obs)) == reference_id)
+            center = tuple(projection_center(parse_region(reference_obs.get("s_region"))))
+            background, survey, partial = cached_dss_background(
+                center, coverage_bounds(reference, filters)
+            )
+            if partial:
+                st.warning(f"Le fond DSS ({survey}) ne couvre qu'une partie de la grille.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            st.warning(f"Fond de ciel DSS indisponible : {exc}")
+    st.altair_chart(
+        coverage_chart(reference, filters, common, background),
+        width="content",
+        height=min(1200, 590 + 15 * len(filters)),
+        theme=None,
+        key="product_coverage_chart",
+    )
+
+
 def render_observation_coverage(observations, candidates=()):
     st.subheader("🗺️ Couverture des filtres")
     st.caption(
@@ -213,10 +339,16 @@ def render_observation_coverage(observations, candidates=()):
         "une même mission, un même instrument et une même cible."
     )
     if not observations:
+        st.session_state.pop("coverage_grid_groups", None)
         st.info("Cochez au moins une observation pour comparer les couvertures.")
         return
 
     by_id = {str(get_obsid(obs)): obs for obs in observations}
+    grid_groups = [
+        group for group in st.session_state.get("coverage_grid_groups", [])
+        if set(group) <= by_id.keys()
+    ]
+    st.session_state["coverage_grid_groups"] = grid_groups
     reference_id = st.selectbox(
         "Zone de référence",
         list(by_id),
@@ -362,9 +494,11 @@ def render_observation_coverage(observations, candidates=()):
             except (OSError, RuntimeError, ValueError) as exc:
                 st.warning(f"Fond de ciel DSS indisponible : {exc}")
         st.caption(
-            "Cliquez sur une case de la grille pour sélectionner trois "
-            "candidats compatibles. La coche indique la dernière "
-            "position sélectionnée."
+            "Cliquez sur une case pour sélectionner un seul groupe de trois filtres, "
+            "en privilégiant les observations déjà cochées. Chaque observation doit "
+            "indiquer un seul filtre scientifique (hors CLEAR). Chaque empreinte doit "
+            "couvrir toute la case et se recouvrir à au moins 99 % dans les deux sens "
+            "avec les deux autres."
         )
         revision = st.session_state.get("coverage_click_revision", 0)
         previous_point = st.session_state.get("coverage_clicked_point")
@@ -392,10 +526,6 @@ def render_observation_coverage(observations, candidates=()):
             st.session_state["coverage_click_revision"] = revision + 1
             if not isinstance(cell_id, int) or not 0 <= cell_id < 100:
                 st.session_state["coverage_click_error"] = "La case sélectionnée est invalide."
-            elif suggestion_error is not None:
-                st.session_state["coverage_click_error"] = (
-                    f"Sélection sur la grille impossible : {suggestion_error}"
-                )
             else:
                 cell = coverage_cells(bounds)[cell_id]
                 selected_ids = {str(get_obsid(item)) for item in observations}
@@ -405,28 +535,37 @@ def render_observation_coverage(observations, candidates=()):
                     **{str(get_obsid(item["observation"])): item for item in suggestions},
                 }
                 try:
-                    matches = nearest_candidate_group(
-                        observations, list(proposals.values()), reference_id, cell
+                    groups, click_errors = cell_candidate_groups(
+                        observations, candidates, reference_id, cell,
+                        existing_groups=grid_groups,
                     )
-                except (ValueError, GEOSException) as exc:
-                    matches = set()
+                except (ValueError, RuntimeError, GEOSException) as exc:
+                    groups = []
+                    click_errors = {}
                     st.session_state["coverage_click_error"] = (
                         f"Sélection sur la grille impossible : {exc}"
                     )
-                if not matches and "coverage_click_error" not in st.session_state:
+                if not groups and "coverage_click_error" not in st.session_state:
                     st.session_state["coverage_click_error"] = (
-                        "Aucun groupe de trois filtres compatibles ne couvre cette case "
-                        "avec un recouvrement d'au moins 90 %."
+                        "Aucun groupe de trois filtres ne couvre entièrement "
+                        "cette case avec un recouvrement d'au moins 99 % dans les deux sens."
                     )
-                elif matches:
-                    newly_selected = matches - selected_ids
+                elif groups:
+                    matches = {obsid for group in groups for obsid in group}
                     st.session_state["selected_observation_ids"] = list(dict.fromkeys(
                         str(get_obsid(item)) for item in [*candidates, *observations]
                         if str(get_obsid(item)) in selected_ids | matches
                     ))
-                    if newly_selected:
-                        linked = st.session_state.setdefault("mosaic_linked_candidate_groups", [])
-                        linked.append(sorted(newly_selected))
+                    linked = st.session_state.setdefault("mosaic_linked_candidate_groups", [])
+                    for group in groups:
+                        newly_selected = set(group) - selected_ids
+                        if newly_selected:
+                            linked.append(sorted(newly_selected))
+                    known = {frozenset(group) for group in grid_groups}
+                    st.session_state["coverage_grid_groups"] = [
+                        *grid_groups,
+                        *(group for group in groups if frozenset(group) not in known),
+                    ]
                     st.session_state["mosaic_last_selected_candidate_ids"] = sorted(matches)
                     st.session_state["mosaic_rejected_candidate_ids"] = sorted(
                         set(st.session_state.get("mosaic_rejected_candidate_ids", [])) - matches
@@ -448,10 +587,18 @@ def render_observation_coverage(observations, candidates=()):
                     }
                     st.session_state["mosaic_candidates"] = True
                     st.session_state.pop("coverage_click_error", None)
+                if click_errors:
+                    st.session_state["coverage_click_unavailable"] = (
+                        f"{len(click_errors)} observation(s) n'ont pas pu être évaluées "
+                        "pour cette case : empreinte absente, invalide ou hors zone calculable."
+                    )
             st.rerun()
         click_error = st.session_state.pop("coverage_click_error", None)
         if click_error:
             st.warning(click_error)
+        unavailable = st.session_state.pop("coverage_click_unavailable", None)
+        if unavailable:
+            st.warning(unavailable)
     with suggestions_column:
         panel = st.expander(
             "🔎 Candidats probales", key="mosaic_candidates", on_change="rerun"

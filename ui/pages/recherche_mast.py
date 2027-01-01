@@ -17,11 +17,11 @@ from shapely.errors import GEOSException
 from core.coverage import calculate_coverage
 from core.diagnostics import DiagnosticLog
 from core.dictionary import telescope_key
-from ui.coverage import render_observation_coverage
+from ui.coverage import render_observation_coverage, render_product_coverage
 from ui.observation_table import declare_observation_table
 from ui.download_resume import start_download
 from ui.workflow_log import show_workflow_log, start_workflow_log
-from core.downloads import MAX_PARALLEL_DOWNLOADS, MAX_PARALLEL_ROMAN_DOWNLOADS
+from core.downloads import MAX_PARALLEL_DOWNLOADS
 from core.mast import (
     MISSIONS,
     MastRequestCancellation,
@@ -34,6 +34,7 @@ from core.mast import (
     observation_instrument_score,
     observation_preview_url,
     prepare_science_image_product,
+    science_image_product_type,
     roman_primary_product,
     product_quality_score,
     product_size,
@@ -48,6 +49,8 @@ from core.database import (
     save_observations,
     get_observation_products,
     save_observation_products,
+    get_observation_file_types,
+    save_observation_file_types,
     mark_product_query_error,
     get_cached_search_observations,
     get_cached_search_by_target,
@@ -94,6 +97,116 @@ def save_observation_selections(generation):
         if str(get_obsid(obs)) in selected_ids
     ]
     st.session_state["preview_observation_index"] = table_state["preview_index"]
+
+
+def run_observation_type_job(job):
+    cancellation = job["cancellation"]
+    remaining = iter(job["observations"])
+    lock = job["lock"]
+
+    def worker():
+        while True:
+            if cancellation.cancelled:
+                return
+            with lock:
+                observation = next(remaining, None)
+            if observation is None:
+                return
+            obsid = str(get_obsid(observation) or "").strip()
+            try:
+                cancellation.check()
+                if not obsid:
+                    raise ValueError("Identifiant d'observation absent.")
+                try:
+                    cached_types = get_observation_file_types(obsid, observation)
+                except (sqlite3.Error, TypeError, ValueError, OSError) as exc:
+                    with lock:
+                        job["cache_warnings"].append(f"{obsid} : lecture des types : {exc}")
+                    cached_types = None
+                if cached_types is not None:
+                    with lock:
+                        job["results"][obsid] = cached_types
+                        job["completed"] += 1
+                    continue
+                primary = roman_primary_product(observation)
+                complete = True
+                if primary:
+                    try:
+                        products = get_products(obsid, cancellation=cancellation)
+                    except (RuntimeError, ValueError, TypeError, OSError) as exc:
+                        complete = False
+                        with lock:
+                            job["errors"][obsid] = (
+                                f"Liste MAST indisponible : {exc}. "
+                                "Seule l'image principale est indiquée."
+                            )
+                        products = []
+                    if not any(
+                        product.get("dataURI") == primary["dataURI"]
+                        for product in products
+                    ):
+                        products.append(primary)
+                else:
+                    try:
+                        products = get_observation_products(obsid, observation=observation)
+                    except (sqlite3.Error, TypeError, ValueError, OSError) as exc:
+                        with lock:
+                            job["cache_warnings"].append(f"{obsid} : {exc}")
+                        products = None
+                    if products is None:
+                        products = get_products(obsid, cancellation=cancellation)
+                cancellation.check()
+                science_products = [
+                    prepared
+                    for product in products
+                    if (prepared := prepare_science_image_product(product, observation))
+                    is not None
+                ]
+                kinds = sorted({science_image_product_type(product) for product in science_products})
+                label = ", ".join(kinds) if kinds else "Aucun produit compatible"
+                if (
+                    primary and science_products
+                    and all(
+                        product.get("productFilename") == primary.get("productFilename")
+                        for product in science_products
+                    )
+                ):
+                    label += " (image principale)"
+                if complete:
+                    cancellation.check()
+                    try:
+                        save_observation_file_types(obsid, observation, label)
+                    except (sqlite3.Error, TypeError, ValueError, OSError) as exc:
+                        with lock:
+                            job["cache_warnings"].append(
+                                f"{obsid} : enregistrement des types : {exc}"
+                            )
+                with lock:
+                    job["results"][obsid] = label
+                    job["completed"] += 1
+            except MastRequestCancelled:
+                return
+            except (RuntimeError, ValueError, TypeError, OSError, sqlite3.Error) as exc:
+                with lock:
+                    job["errors"][obsid] = str(exc)
+                    job["completed"] += 1
+
+    try:
+        workers = min(10, len(job["observations"]))
+        if workers:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(worker) for _ in range(workers)]
+                for future in futures:
+                    future.result()
+        job["status"] = "cancelled" if cancellation.cancelled else "completed"
+    except (RuntimeError, ValueError, TypeError, OSError, sqlite3.Error) as exc:
+        job["error"] = str(exc)
+        job["status"] = "error"
+    finally:
+        if job["status"] == "running":
+            job["error"] = "Erreur inattendue ; consultez le journal de l'application."
+            job["status"] = "error"
+
 
 def run_products_job(job):
     """Récupère les produits depuis SQLite ou MAST, avec jusqu'à cinq passages."""
@@ -767,6 +880,12 @@ def render_mast_search_status():
 
     if job["status"] == "completed" and not job["cancellation"].cancelled:
         observations = job["result"]["observations"]
+        previous_types = st.session_state.pop("observation_type_job", None)
+        if previous_types:
+            previous_types["cancellation"].cancel()
+        st.session_state.pop("observation_type_values", None)
+        st.session_state.pop("observation_type_report", None)
+        st.session_state.pop("observation_types_auto_started", None)
         st.session_state["observations"] = observations
         st.session_state["canonical"] = job["result"]["canonical"]
         st.session_state["target"] = job["target"]
@@ -785,6 +904,62 @@ def render_mast_search_status():
         st.session_state["mast_search_error"] = job["error"]
 
     st.rerun()
+
+@st.fragment(run_every="1s")
+def render_observation_type_status():
+    job = st.session_state.get("observation_type_job")
+    if not job:
+        return
+
+    if job["status"] == "running":
+        with job["lock"]:
+            completed = job["completed"]
+        total = len(job["observations"])
+        st.progress(
+            completed / total if total else 0,
+            text=f"Types de fichiers : {completed}/{total} observation(s) traitée(s).",
+        )
+        if job["cancellation"].cancelled:
+            st.info("Arrêt du chargement des types en cours…")
+        elif st.button("⏹ Arrêter le chargement des types", key="cancel_observation_types"):
+            job["cancellation"].cancel()
+            st.rerun(scope="fragment")
+        return
+
+    st.session_state.pop("observation_type_job", None)
+    if job["observations"] != st.session_state.get("observations", []):
+        st.session_state["observation_type_report"] = {
+            "notice": "Les observations ont changé ; les types précédents ont été ignorés.",
+            "status": "stale", "errors": [], "cache_warnings": [],
+        }
+    else:
+        values = st.session_state.setdefault("observation_type_values", {})
+        values.update(job["results"])
+        values.update({
+            obsid: "Indisponible" for obsid in job["errors"]
+            if obsid not in job["results"]
+        })
+        if job["status"] == "cancelled":
+            notice = "Chargement des types arrêté ; les résultats obtenus sont conservés."
+        elif job["status"] == "error":
+            notice = f"Chargement des types interrompu : {job['error']}"
+        else:
+            notice = f"Types de fichiers chargés pour {len(job['results'])} observation(s)."
+        if job["errors"]:
+            notice += f" {len(job['errors'])} observation(s) en échec."
+        if job["cache_warnings"]:
+            notice += f" {len(job['cache_warnings'])} opération(s) SQLite en échec."
+        st.session_state["observation_type_report"] = {
+            "notice": notice,
+            "status": job["status"],
+            "errors": [
+                f"{obsid or 'Identifiant absent'} : {error}"
+                for obsid, error in job["errors"].items()
+            ],
+            "cache_warnings": list(job["cache_warnings"]),
+        }
+    st.rerun()
+
 
 @st.fragment(run_every="1s")
 def render_products_status(products_context):
@@ -927,7 +1102,7 @@ def render_products_status(products_context):
     # Reconstruit la page principale pour afficher le tableau des produits.
     st.rerun()
 
-def missing_product_observations(products, selected_indices, observation_ids):
+def represented_product_observations(products, selected_indices):
     selected_products = [products[index] for index in selected_indices]
     selected_uris = {
         str(product.get("dataURI") or "").strip()
@@ -940,6 +1115,11 @@ def missing_product_observations(products, selected_indices, observation_ids):
         if str(product.get("dataURI") or "").strip() in selected_uris
     }
     represented.update(str(product.get("_obsid") or "") for product in selected_products)
+    return represented - {""}
+
+
+def missing_product_observations(products, selected_indices, observation_ids):
+    represented = represented_product_observations(products, selected_indices)
     return sorted(set(map(str, observation_ids)) - represented)
 
 
@@ -954,14 +1134,12 @@ def render_download_controls(
     parallel = False
     if products:
         parallel = st.checkbox(
-            f"Téléchargement parallèle ({MAX_PARALLEL_DOWNLOADS} fichiers maximum, "
-            f"{MAX_PARALLEL_ROMAN_DOWNLOADS} pour Roman)",
+            f"Téléchargement parallèle ({MAX_PARALLEL_DOWNLOADS} fichiers maximum)",
             key="parallel_download",
             disabled=running,
             help=(
                 f"Télécharge jusqu'à {MAX_PARALLEL_DOWNLOADS} fichiers simultanément "
-                f"({MAX_PARALLEL_ROMAN_DOWNLOADS} pour Roman afin de fiabiliser "
-                "les gros fichiers ASDF). Le débit dépend de MAST et de votre connexion."
+                "pour toutes les missions. Le débit dépend de MAST et de votre connexion."
             ),
         )
     if products and st.button(
@@ -1199,10 +1377,17 @@ def render():
         previous_products_job = st.session_state.pop("mast_products_job", None)
         if previous_products_job and previous_products_job["status"] == "running":
             previous_products_job["cancel_event"].set()
+        previous_types = st.session_state.pop("observation_type_job", None)
+        if previous_types:
+            previous_types["cancellation"].cancel()
+        st.session_state.pop("observation_type_values", None)
+        st.session_state.pop("observation_type_report", None)
+        st.session_state.pop("observation_types_auto_started", None)
         st.session_state["observations"] = []
         st.session_state["products"] = []
         st.session_state["mosaic_proposal_history"] = {}
         st.session_state.pop("coverage_clicked_point", None)
+        st.session_state.pop("coverage_grid_groups", None)
         st.session_state.pop("mosaic_linked_candidate_groups", None)
         st.session_state.pop("mosaic_last_selected_candidate_ids", None)
         st.session_state.pop("mosaic_rejected_candidate_ids", None)
@@ -1260,6 +1445,40 @@ def render():
         editor_error = st.session_state.pop("observation_editor_error", None)
         if editor_error:
             st.warning(editor_error)
+        type_job = st.session_state.get("observation_type_job")
+        if not type_job and not st.session_state.get("observation_types_auto_started"):
+            type_job = {
+                "status": "running",
+                "observations": [dict(obs) for obs in observations],
+                "cancellation": MastRequestCancellation(),
+                "lock": threading.Lock(),
+                "completed": 0,
+                "results": {},
+                "errors": {},
+                "cache_warnings": [],
+            }
+            st.session_state["observation_type_job"] = type_job
+            st.session_state["observation_types_auto_started"] = True
+            st.session_state.pop("observation_type_report", None)
+            threading.Thread(
+                target=run_observation_type_job, args=(type_job,), daemon=True,
+            ).start()
+        render_observation_type_status()
+        type_report = st.session_state.get("observation_type_report")
+        if type_report:
+            if type_report.get("status") == "error":
+                st.error(type_report["notice"])
+            elif type_report["errors"] or type_report["cache_warnings"]:
+                st.warning(type_report["notice"])
+            else:
+                st.info(type_report["notice"])
+            if type_report["errors"] or type_report["cache_warnings"]:
+                with st.expander("Détail du chargement des types"):
+                    for error in type_report["errors"]:
+                        st.text(f"MAST : {error}")
+                    for warning in type_report["cache_warnings"]:
+                        st.text(f"SQLite : {warning}")
+        type_values = st.session_state.get("observation_type_values", {})
         rows = []
         preview_index = st.session_state.get("preview_observation_index", 0)
         if not 0 <= preview_index < len(observations):
@@ -1279,6 +1498,7 @@ def render():
                 "Score caméra": observation_instrument_score(obs),
                 "Date": date,                
                 "Type": obs.get("dataproduct_type", ""),
+                "Types de fichiers": type_values.get(str(get_obsid(obs)), "Non chargé"),
                 "Couverture": obs.get("s_region", ""),
             })
         id_to_obs = {str(get_obsid(obs)): obs for obs in observations}
@@ -1286,6 +1506,11 @@ def render():
             "Cochez une ou plusieurs observations pour charger leurs produits FITS ou ASDF. "
             "Cliquez sur une ligne pour afficher son aperçu."
         )
+        if any(telescope_key(obs.get("obs_collection")) == "Roman" for obs in observations):
+            st.caption(
+                "Roman : les types détectés ne sont pas tous nécessairement proposés ; "
+                "le chargement peut se limiter à l'image principale."
+            )
         observation_col, preview_col = st.columns([3, 2], gap="large")
         editor_generation = st.session_state.get("observation_editor_generation", 0)
         with observation_col:
@@ -1541,6 +1766,21 @@ def render():
             f"**Fichiers sélectionnés par filtre ou combinaison :** "
             f"{filter_summary or 'aucun'}"
         )
+        if st.checkbox(
+            "Afficher la grille des produits sélectionnés",
+            key="show_product_coverage",
+        ):
+            represented_ids = represented_product_observations(products, selected_indices)
+            render_product_coverage(
+                observations,
+                represented_ids,
+                reference_id=st.session_state.get("coverage_reference"),
+                has_selected_products=bool(selected_indices),
+                unlinked_count=sum(
+                    not str(products[index].get("_obsid") or "").strip()
+                    for index in selected_indices
+                ),
+            )
         missing_observations = missing_product_observations(
             products, selected_indices,
             st.session_state.get("workflow_observation_ids", []),

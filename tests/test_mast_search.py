@@ -10,9 +10,12 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+from core import database
+from core.database import get_observation_file_types, save_observation_file_types
 from core.mast import (
     MastRequestCancellation,
     MastRequestCancelled,
+    get_products,
     is_science_image_observation,
     mission_matches,
     search_observations,
@@ -32,6 +35,346 @@ def wait_for_search(job):
 
 
 class MastSearchTests(unittest.TestCase):
+    def setUp(self):
+        types_cache = patch("core.database.get_observation_file_types", return_value=None)
+        types_save = patch("core.database.save_observation_file_types")
+        self.types_cache = types_cache.start()
+        self.types_save = types_save.start()
+        self.addCleanup(types_cache.stop)
+        self.addCleanup(types_save.stop)
+
+    def test_get_products_forwards_cancellation_to_mast(self):
+        cancellation = MastRequestCancellation()
+        with patch("core.mast.mast_request", return_value=[]) as request:
+            self.assertEqual(get_products("1", cancellation=cancellation), [])
+        request.assert_called_once_with(
+            "Mast.Caom.Products", {"obsid": "1"}, cancellation=cancellation,
+            request_timeout=30, total_timeout=120,
+        )
+
+    def test_loads_scientific_file_types_automatically(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observations = [
+            {"obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+             "filters": "F200W", "dataproduct_type": "image", "calib_level": 2},
+            {"obsid": "2", "obs_collection": "HST", "instrument_name": "ACS/WFC",
+             "filters": "F606W", "dataproduct_type": "image", "calib_level": 2},
+            {"obsid": "3", "obs_collection": "ROMAN", "instrument_name": "WFI",
+             "filters": "F158", "dataproduct_type": "image", "calib_level": 3,
+             "intentType": "science", "dataURL": "mast:ROMAN/product/r_f158_coadd.asdf"},
+        ]
+        replies = {
+            "1": [
+                {"productType": "SCIENCE", "productFilename": "jw_image_i2d.fits"},
+                {"productType": "SCIENCE", "productFilename": "jw_image_cal.fits"},
+                {"productType": "PREVIEW", "productFilename": "preview.jpg"},
+            ],
+            "2": [
+                {"productType": "SCIENCE", "productFilename": "hst_image_drz.fits.gz"},
+                {"productType": "SCIENCE", "productFilename": "hst_image_flc.fits"},
+                {"productType": "AUXILIARY", "productFilename": "hst_image_flt.fits"},
+            ],
+            "3": [
+                {"productType": "SCIENCE", "productFilename": "r_f158_cal.asdf"},
+                {"productType": "AUXILIARY", "productFilename": "r_f158_coadd.asdf"},
+            ],
+        }
+        release = threading.Event()
+        started = threading.Event()
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            return replies[obsid]
+
+        def cache(obsid, observation=None):
+            if obsid == "2":
+                return [{**product, "_obsid": "2"} for product in replies["2"]]
+            return None
+
+        with patch("core.database.get_observation_products", side_effect=cache), \
+             patch("core.mast.get_products", side_effect=fetch) as get_products, \
+             patch("core.mast.remote_product_size") as get_size:
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = observations
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+                self.assertFalse(any(
+                    button.key == "load_observation_types" for button in app.button
+                ))
+            finally:
+                release.set()
+            wait_for_search(job)
+            app.run()
+
+        self.assertFalse(app.exception)
+        rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+        self.assertEqual(
+            [row["Types de fichiers"] for row in rows],
+            ["CAL, I2D", "DRZ, FLC", "CAL, COADD"],
+        )
+        self.assertEqual({call.args[0] for call in get_products.call_args_list}, {"1", "3"})
+        self.assertEqual(self.types_save.call_count, 3)
+        get_size.assert_not_called()
+
+    def test_roman_type_loading_reports_partial_primary_on_mast_error(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observation = {
+            "obsid": "1", "obs_collection": "ROMAN", "instrument_name": "WFI",
+            "filters": "F158", "dataproduct_type": "image", "calib_level": 3,
+            "intentType": "science", "dataURL": "mast:ROMAN/product/r_f158_coadd.asdf",
+        }
+        release = threading.Event()
+        started = threading.Event()
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            raise RuntimeError("MAST indisponible")
+
+        with patch("core.mast.get_products", side_effect=fetch):
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = [observation]
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+            finally:
+                release.set()
+            wait_for_search(job)
+            app.run()
+
+        self.assertFalse(app.exception)
+        rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+        self.assertEqual(rows[0]["Types de fichiers"], "COADD (image principale)")
+        self.assertTrue(any("1 observation(s) en échec" in item.value for item in app.warning))
+        self.assertTrue(any("Seule l'image principale" in item.value for item in app.text))
+        self.types_save.assert_not_called()
+
+    def test_file_type_loading_reports_missing_products_and_cache_errors(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observations = [
+            {"obsid": str(i), "obs_collection": "JWST", "instrument_name": "NIRCAM",
+             "filters": "F200W", "dataproduct_type": "image", "calib_level": 2}
+            for i in (1, 2)
+        ]
+        release = threading.Event()
+        started = threading.Event()
+
+        def cache(obsid, observation=None):
+            if obsid == "1":
+                raise OSError("cache indisponible")
+            return []
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            raise RuntimeError("MAST indisponible")
+
+        with patch("core.database.get_observation_products", side_effect=cache), \
+             patch("core.mast.get_products", side_effect=fetch):
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = observations
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+            finally:
+                release.set()
+            wait_for_search(job)
+            app.run()
+
+        self.assertFalse(app.exception)
+        rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+        self.assertEqual(
+            [row["Types de fichiers"] for row in rows],
+            ["Indisponible", "Aucun produit compatible"],
+        )
+        self.assertTrue(any("1 observation(s) en échec" in item.value for item in app.warning))
+        self.assertTrue(any("MAST indisponible" in item.value for item in app.text))
+        self.assertTrue(any("cache indisponible" in item.value for item in app.text))
+
+    def test_file_type_loading_can_be_cancelled(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observation = {
+            "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+            "filters": "F200W", "dataproduct_type": "image", "calib_level": 2,
+        }
+        started = threading.Event()
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            while not cancellation.cancelled:
+                time.sleep(0.01)
+            cancellation.check()
+
+        with patch("core.database.get_observation_products", return_value=None), \
+             patch("core.mast.get_products", side_effect=fetch):
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = [observation]
+            job = None
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+                app.button(key="cancel_observation_types").click().run()
+                wait_for_search(job)
+                app.run()
+            finally:
+                if job:
+                    job["cancellation"].cancel()
+                    wait_for_search(job)
+
+        self.assertFalse(app.exception)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertTrue(any("chargement des types arrêté" in item.value.lower() for item in app.info))
+        rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+        self.assertEqual(rows[0]["Types de fichiers"], "Non chargé")
+
+    def test_file_type_results_are_discarded_if_observations_change(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observation = {
+            "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+            "filters": "F200W", "dataproduct_type": "image", "calib_level": 2,
+        }
+        release = threading.Event()
+        started = threading.Event()
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            return [{"productType": "SCIENCE", "productFilename": "jw_image_i2d.fits"}]
+
+        with patch("core.database.get_observation_products", return_value=None), \
+             patch("core.mast.get_products", side_effect=fetch):
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = [observation]
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+                app.session_state["observations"] = [{**observation, "obsid": "2"}]
+            finally:
+                release.set()
+            wait_for_search(job)
+            app.run()
+
+        self.assertFalse(app.exception)
+        rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+        self.assertEqual(rows[0]["Types de fichiers"], "Non chargé")
+        self.assertTrue(any("observations ont changé" in item.value for item in app.info))
+
+    def test_automatic_types_are_persisted_and_reused_in_a_new_session(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observation = {
+            "obsid": "1", "obs_collection": "ROMAN", "instrument_name": "WFI",
+            "filters": "F158", "dataproduct_type": "image", "calib_level": 3,
+            "intentType": "science", "dataURL": "mast:ROMAN/product/r_f158_coadd.asdf",
+        }
+        release = threading.Event()
+        started = threading.Event()
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            return [{"productType": "SCIENCE", "productFilename": "r_f158_cal.asdf"}]
+
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(database, "DB_PATH", Path(folder) / "test.db"), \
+             patch("core.database.get_observation_file_types", get_observation_file_types), \
+             patch("core.database.save_observation_file_types", save_observation_file_types), \
+             patch("core.mast.get_products", side_effect=fetch) as get_products:
+            database.init_database()
+            search_id = database.save_search("target", 0.1, "Roman")
+            database.save_observations(search_id, [observation])
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = [observation]
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+            finally:
+                release.set()
+            wait_for_search(job)
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(
+                get_observation_file_types("1", observation), "CAL, COADD"
+            )
+            get_products.reset_mock()
+            second = AppTest.from_file(str(page))
+            second.session_state["observations"] = [observation]
+            second.run()
+            if "observation_type_job" in second.session_state:
+                wait_for_search(second.session_state["observation_type_job"])
+                second.run()
+            self.assertFalse(second.exception)
+            rows = json.loads(second.get("component_instance")[0].proto.json_args)["rows"]
+            self.assertEqual(rows[0]["Types de fichiers"], "CAL, COADD")
+            get_products.assert_not_called()
+
+    def test_existing_session_loads_automatically_and_reports_save_error(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observation = {
+            "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+            "filters": "F200W", "dataproduct_type": "image", "calib_level": 2,
+        }
+        release = threading.Event()
+        started = threading.Event()
+
+        def fetch(obsid, cancellation=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            return [{"productType": "SCIENCE", "productFilename": "jw_image_i2d.fits"}]
+
+        self.types_save.side_effect = OSError("écriture impossible")
+        with patch("core.database.get_observation_products", return_value=None), \
+             patch("core.mast.get_products", side_effect=fetch):
+            app = AppTest.from_file(str(page))
+            app.session_state["observations"] = [observation]
+            app.session_state["observation_type_values"] = {"1": "ancien"}
+            app.session_state["observation_type_report"] = {
+                "status": "completed", "notice": "ancien", "errors": [], "cache_warnings": [],
+            }
+            try:
+                app.run()
+                job = app.session_state["observation_type_job"]
+                self.assertTrue(started.wait(2))
+            finally:
+                release.set()
+            wait_for_search(job)
+            app.run()
+        self.assertFalse(app.exception)
+        rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+        self.assertEqual(rows[0]["Types de fichiers"], "I2D")
+        self.assertTrue(any("opération(s) SQLite en échec" in item.value for item in app.warning))
+        self.assertTrue(any("écriture impossible" in item.value for item in app.text))
+
+    def test_file_type_job_failure_is_displayed_as_an_error(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        observation = {
+            "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+            "filters": "F200W", "dataproduct_type": "image", "calib_level": 2,
+        }
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = [observation]
+        app.session_state["observation_types_auto_started"] = True
+        app.session_state["observation_type_job"] = {
+            "status": "error", "observations": [observation], "error": "échec du travail",
+            "results": {}, "errors": {}, "cache_warnings": [],
+        }
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("échec du travail" in item.value for item in app.error))
+
     def test_target_cache_is_not_replaced_by_coordinate_cache(self):
         observations = [{
             "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
@@ -49,6 +392,7 @@ class MastSearchTests(unittest.TestCase):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         with tempfile.TemporaryDirectory() as folder, \
              patch("core.siril.get_data_directory", return_value=folder), \
+             patch("core.database.get_observation_file_types", return_value="CAL"), \
              patch("core.database.get_cached_search_by_target", side_effect=target_cache), \
              patch("core.database.get_cached_search_observations", return_value=[]) as coordinates, \
              patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)):

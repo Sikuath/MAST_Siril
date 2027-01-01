@@ -52,6 +52,20 @@ réservées à un usage non commercial ; voir la licence
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) et les
 [titulaires des droits](https://archive.stsci.edu/publishing/data-use).
 
+La colonne **Types de fichiers** du premier tableau est renseignée automatiquement
+en arrière-plan : par exemple `CAL` et `COADD` pour Roman,
+`CAL` et `I2D` pour JWST, ou `DRZ`, `DRC`, `DRW`, `FLT` et `FLC` pour HST.
+Il utilise les produits scientifiques compatibles, le cache SQLite lorsqu'il
+est valide et sinon les métadonnées MAST ; il ne télécharge pas les images.
+Les types complets sont conservés dans SQLite pendant 30 jours tant que les
+métadonnées de l'observation restent inchangées. Pour Roman, en l'absence de
+types valides en cache, la liste MAST est consultée même si un lien direct existe, afin
+d'indiquer les autres types associés. En cas d'échec, l'image principale connue
+reste indiquée et la liste est signalée comme incomplète. Le chargement ultérieur
+des produits peut toutefois se limiter à cette image principale, même si d'autres
+types apparaissent dans le premier tableau. Les échecs sont signalés et le
+chargement peut être arrêté.
+
 Les cases des groupes au-dessus de la carte permettent d'afficher un, plusieurs
 ou aucun contour de filtre. Elles ne modifient ni les observations cochées, ni
 les calculs du tableau, ni la zone commune jaune.
@@ -63,10 +77,20 @@ que toutes les extensions sont couvertes dans chaque filtre. Ces estimations
 reposent sur les empreintes des observations : elles ne garantissent pas la
 couverture réelle des produits téléchargés ni des pixels exploitables.
 
-Un clic sur une case de la grille peut ajouter les trois candidates compatibles
-les plus proches, si leurs empreintes touchent la case et se recouvrent d’au
-moins 90 % dans les deux sens. Le panneau **Observations candidates** permet
-d’ajouter des candidates associées à des observations déjà sélectionnées.
+Un clic sur une case de la grille sélectionne un seul groupe compatible de
+trois filtres sélectionnés, sans réutiliser une observation dans plusieurs
+groupes. Un groupe déjà formé peut être utilisé pour une autre case. Chaque empreinte
+doit couvrir 100 % de la case, et les empreintes des trois observations
+doivent se recouvrir entre elles à au moins 99 % dans les deux sens, à une
+tolérance numérique près. Les observations déjà cochées sont conservées ; le
+groupe qui ajoute le moins d'observations est privilégié. Chaque
+observation du groupe doit indiquer un seul filtre scientifique, hors CLEAR.
+Si aucun groupe de trois filtres n'est compatible, aucune observation n'est
+ajoutée. Les empreintes invalides ou indisponibles sont signalées. Ces contours
+MAST restent des estimations et ne garantissent pas la couverture des pixels.
+Le panneau **Observations candidates** permet d’ajouter des candidates
+associées à des observations déjà sélectionnées ; sa sélection groupée conserve
+le critère de recouvrement de 90 %.
 L’ajout groupé dépend de la disponibilité de candidates compatibles ; les
 observations dont l’empreinte ne peut pas être évaluée peuvent être cochées
 manuellement, mais leur couverture reste indéterminée.
@@ -89,6 +113,16 @@ des produits sont disponibles. Le surlignage disparaît dès qu'un produit
 représente l'observation, y compris lorsqu'il est partagé entre observations.
 Si la sélection ou la référence change pendant le chargement, rechargez les
 produits pour la sélection actuelle.
+
+La case **Afficher la grille des produits sélectionnés** affiche une seconde
+grille mise à jour selon les produits cochés. Elle utilise les polygones des
+observations associées, y compris celles partageant un même produit : ces
+contours restent des estimations et ne décrivent pas nécessairement les
+empreintes ou les pixels réels des fichiers. Les empreintes indisponibles sont
+signalées. La grille utilise la référence choisie si elle est représentée et
+valide ; sinon elle choisit une observation représentée dont l'empreinte est
+valide. Le fond de ciel DSS peut être activé ou désactivé indépendamment de la
+première grille.
 
 Si plusieurs observations HST proposent le même produit MAST, il n'est
 téléchargé qu'une fois. La présence d'une carte `WHT` ne peut être vérifiée

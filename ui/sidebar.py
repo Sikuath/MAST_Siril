@@ -63,7 +63,7 @@ def render_sidebar(configuration_page=None):
         )
         st.divider()
         st.caption(
-            "© 2026 **Sikuath** — MAST_Siril  \n"
+            "© 2026-2027 **Sikuath** — MAST_Siril  \n"
             "Logiciel distribué sous licence MIT.  \n"
             "Images, captures d'écran et contenus graphiques  \n"
             "sous licence **CC BY-NC-ND 4.0**,  \n"

@@ -85,6 +85,7 @@ class SkyBackgroundTests(unittest.TestCase):
     def test_optional_background_and_failure_keep_chart_available(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
         app = AppTest.from_file(str(page))
+        app.session_state["observation_types_auto_started"] = True
         app.session_state["observations"] = [{
             "obsid": "1", "filters": "F090W", "s_region": "POLYGON 0 0 0.01 0 0.01 0.01 0 0.01",
             "obs_collection": "JWST", "instrument_name": "NIRCAM", "target_name": "test",

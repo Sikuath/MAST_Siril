@@ -156,6 +156,9 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertEqual(start.call_args.args[0][0]["dataURI"], shared_uri)
 
     def setUp(self):
+        types = patch("core.database.get_observation_file_types", return_value="CAL")
+        types.start()
+        self.addCleanup(types.stop)
         self.observations = [
             observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
             observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
@@ -468,6 +471,91 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertIn("F444W : 2", summary)
         self.assertIn("Non renseignés : 1", summary)
         self.assertNotIn("F335M", summary)
+
+    def test_product_coverage_grid_tracks_selected_products(self):
+        from ui.coverage import coverage_chart, coverage_group
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F200W", "POLYGON 0 0 2 0 2 1 0 1"),
+        ]
+        app.session_state["observations"] = observations
+        app.session_state["selected_observation_ids"] = ["1", "2"]
+        app.session_state["products"] = [
+            product("1", "first.fits", _auto_selected=True),
+            product("2", "second.fits", _auto_selected=False),
+        ]
+        with patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)), \
+             patch("ui.coverage.coverage_chart", wraps=coverage_chart) as charts:
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(charts.call_count, 1)
+
+            next(item for item in app.checkbox if item.key == "show_product_coverage").check().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(set(charts.call_args.args[1]), {coverage_group(observations[0])})
+
+            app.session_state["product_editor_default"] = {
+                "edited_rows": {
+                    0: {"Télécharger": False}, 1: {"Télécharger": True},
+                },
+                "added_rows": [], "deleted_rows": [],
+            }
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(set(charts.call_args.args[1]), {coverage_group(observations[1])})
+            self.assertTrue(any("Référence : observation 2" in item.value for item in app.caption))
+
+            app.session_state["product_editor_default"] = {
+                "edited_rows": {0: {"Télécharger": False}},
+                "added_rows": [], "deleted_rows": [],
+            }
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("Cochez au moins un produit" in item.value for item in app.info))
+
+    def test_product_coverage_reports_invalid_and_shared_observations(self):
+        from ui.coverage import coverage_chart, coverage_group
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        observations = [
+            observation("1", "F090W", ""),
+            observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+        ]
+        app.session_state["observations"] = observations
+        app.session_state["selected_observation_ids"] = ["1", "2"]
+        app.session_state["coverage_reference"] = "2"
+        app.session_state["products"] = [
+            product("1", "shared.fits", _auto_selected=True),
+            product("2", "shared.fits", _auto_selected=False),
+        ]
+        app.session_state["show_product_coverage"] = True
+        with patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)), \
+             patch("ui.coverage.coverage_chart", wraps=coverage_chart) as charts:
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(
+            set(charts.call_args.args[1]),
+            {coverage_group(observations[0]), coverage_group(observations[1])},
+        )
+        self.assertTrue(any("1 (Empreinte MAST absente.)" in item.value for item in app.warning))
+
+    def test_product_coverage_reports_missing_observations(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["products"] = [
+            product("absente", _auto_selected=True),
+            product("", "unlinked.fits", _auto_selected=True),
+        ]
+        app.session_state["show_product_coverage"] = True
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("absente" in item.value for item in app.warning))
+        self.assertTrue(any("sans observation associée" in item.value for item in app.warning))
+        self.assertTrue(any("Aucune observation associée" in item.value for item in app.warning))
 
     def test_page_warns_when_selected_observation_has_no_selected_product(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"

@@ -174,7 +174,7 @@ class DownloadCancellationTests(unittest.TestCase):
             self.assertEqual(job.snapshot()["downloaded"], 101)
             self.assertAlmostEqual(job.snapshot()["progress"], 1.0)
 
-    def test_parallel_roman_downloads_are_limited_to_four(self):
+    def test_parallel_roman_downloads_use_the_same_limit_as_other_missions(self):
         started = threading.Event()
         release = threading.Event()
         lock = threading.Lock()
@@ -187,7 +187,7 @@ class DownloadCancellationTests(unittest.TestCase):
             with lock:
                 counts["active"] += 1
                 counts["max"] = max(counts["max"], counts["active"])
-                if counts["active"] == 4:
+                if counts["active"] == 8:
                     started.set()
             try:
                 if not release.wait(5):
@@ -205,8 +205,8 @@ class DownloadCancellationTests(unittest.TestCase):
                 worker.start()
                 try:
                     self.assertTrue(started.wait(5))
-                    self.assertEqual(len(job.snapshot()["active_files"]), 4)
-                    self.assertEqual(counts["max"], 4)
+                    self.assertEqual(len(job.snapshot()["active_files"]), 8)
+                    self.assertEqual(counts["max"], 8)
                 finally:
                     release.set()
                     worker.join(5)

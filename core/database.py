@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "mast_siril.db"
 
-DATABASE_VERSION = 4
+DATABASE_VERSION = 5
 PRODUCT_CACHE_TTL_DAYS = 30
 
 
@@ -143,6 +143,15 @@ def init_database() -> None:
                 last_attempt_at TEXT,
                 last_error TEXT,
                 observation_metadata_json TEXT,
+                FOREIGN KEY (obsid) REFERENCES observations(obsid)
+                    ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS observation_file_types (
+                obsid TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                checked_at TEXT NOT NULL,
+                observation_metadata_json TEXT NOT NULL,
                 FOREIGN KEY (obsid) REFERENCES observations(obsid)
                     ON DELETE CASCADE
             );
@@ -586,6 +595,48 @@ def get_recent_searches(limit: int = 20) -> list[dict]:
         ).fetchall()
 
     return [dict(row) for row in rows]
+def get_observation_file_types(
+    obsid: str, observation: dict, max_age_days: int = PRODUCT_CACHE_TTL_DAYS,
+) -> str | None:
+    """Retourne les types mémorisés si l'observation et le délai correspondent."""
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    metadata = json.dumps(observation, ensure_ascii=False, default=str, sort_keys=True)
+    with database_connection() as connection:
+        row = connection.execute(
+            """SELECT label, checked_at, observation_metadata_json
+               FROM observation_file_types WHERE obsid = ?""",
+            (str(obsid),),
+        ).fetchone()
+    if not row or row["observation_metadata_json"] != metadata:
+        return None
+    checked_at = datetime.fromisoformat(row["checked_at"])
+    if checked_at.tzinfo is None:
+        raise ValueError(f"Date de cache invalide pour l'observation {obsid}.")
+    if checked_at < datetime.now(timezone.utc) - timedelta(days=max_age_days):
+        return None
+    return row["label"]
+
+
+def save_observation_file_types(obsid: str, observation: dict, label: str) -> None:
+    """Enregistre uniquement le résultat complet de la recherche des types."""
+    import json
+    from datetime import datetime, timezone
+
+    metadata = json.dumps(observation, ensure_ascii=False, default=str, sort_keys=True)
+    with database_connection() as connection:
+        connection.execute(
+            """INSERT INTO observation_file_types
+               (obsid, label, checked_at, observation_metadata_json)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(obsid) DO UPDATE SET
+                   label = excluded.label, checked_at = excluded.checked_at,
+                   observation_metadata_json = excluded.observation_metadata_json""",
+            (str(obsid), label, datetime.now(timezone.utc).isoformat(), metadata),
+        )
+
+
 def get_observation_products(
     obsid: str,
     max_age_days: int = PRODUCT_CACHE_TTL_DAYS,
