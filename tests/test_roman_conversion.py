@@ -274,12 +274,11 @@ class RomanConversionTests(unittest.TestCase):
             destination = job.destination(product)
             self.assertTrue((destination / "image_cal.asdf").exists())
             self.assertTrue((destination / "image_cal.fits").exists())
-            with patch("core.mast._open_product") as urlopen:
+            with patch("core.mast.remote_product_size", return_value=len(content)):
                 retry = DownloadJob([product], folder, "NGC300")
                 retry.run()
             self.assertEqual(retry.snapshot()["errors"], [])
             self.assertEqual(retry.snapshot()["skipped"], 1)
-            urlopen.assert_not_called()
 
     def test_download_reports_conversion_failure_and_keeps_asdf(self):
         with tempfile.TemporaryDirectory() as folder:

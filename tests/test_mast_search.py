@@ -1,4 +1,5 @@
 import json
+import tempfile
 import threading
 import time
 import unittest
@@ -31,6 +32,42 @@ def wait_for_search(job):
 
 
 class MastSearchTests(unittest.TestCase):
+    def test_target_cache_is_not_replaced_by_coordinate_cache(self):
+        observations = [{
+            "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+            "dataproduct_type": "image", "calib_level": 3,
+        }]
+        cached = {"ra": 10.0, "dec": 20.0, "canonical": "M16",
+                  "observations": observations}
+        release = threading.Event()
+
+        def target_cache(**kwargs):
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            return cached
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        with tempfile.TemporaryDirectory() as folder, \
+             patch("core.siril.get_data_directory", return_value=folder), \
+             patch("core.database.get_cached_search_by_target", side_effect=target_cache), \
+             patch("core.database.get_cached_search_observations", return_value=[]) as coordinates, \
+             patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)):
+            app = AppTest.from_file(str(page)).run()
+            job = None
+            try:
+                app.button(key="FormSubmitter:search_form-🔍 Rechercher dans MAST").click().run()
+                job = app.session_state["mast_search_job"]
+            finally:
+                release.set()
+                if job:
+                    wait_for_search(job)
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual(job["result"]["observations"], observations)
+            coordinates.assert_not_called()
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state["observations"], observations)
+
     def test_waits_for_completion_and_collects_all_intersecting_observations(self):
         observations = [
             {

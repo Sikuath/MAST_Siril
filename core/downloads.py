@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from core.dictionary import telescope_key
+from core.database import update_product_size
 from core.mast import (
     DownloadCancellation, DownloadCancelled, download_product, product_filename, safe_name,
 )
@@ -14,6 +15,7 @@ from telescope.ROMAN.download_ROMAN import is_asdf_product
 
 PENDING_DOWNLOAD_FILE = Path.home() / ".mast_siril" / "pending_download.json"
 MAX_PARALLEL_DOWNLOADS = 100
+MAX_PARALLEL_ROMAN_DOWNLOADS = 4
 _active_jobs = set()
 _roman_conversion_lock = threading.Semaphore(1)
 
@@ -60,6 +62,7 @@ class DownloadJob:
         self._fractions = [0.0] * len(self.products)
         self._fraction_sum = 0.0
         self._active_files = {}
+        self._failed_products = []
         self._bytes_received = 0
         self._sample_time = time.monotonic()
         self._sample_bytes = 0
@@ -96,6 +99,11 @@ class DownloadJob:
                 ],
             }
 
+    @property
+    def failed_products(self):
+        with self._lock:
+            return list(self._failed_products)
+
     def cancel(self):
         with self._lock:
             if self._state["status"] == "running":
@@ -113,7 +121,7 @@ class DownloadJob:
             / safe_name(product.get("_obsid") or "observation")
         )
 
-    def _save_state(self, status):
+    def _save_state(self, status, products=None):
         if not self.state_file:
             return
         try:
@@ -124,7 +132,7 @@ class DownloadJob:
                     "status": status,
                     "root": str(self.root),
                     "target": self.target,
-                    "products": self.products,
+                    "products": self.products if products is None else products,
                     "parallel": self.parallel,
                     "workflow_log": str(self.workflow_log.path) if self.workflow_log else None,
                 }),
@@ -176,7 +184,15 @@ class DownloadJob:
                         return
                     self._download_one(*item)
 
-            workers = min(MAX_PARALLEL_DOWNLOADS if self.parallel else 1, len(self.products))
+            max_workers = MAX_PARALLEL_DOWNLOADS if self.parallel else 1
+            if self.parallel and any(
+                telescope_key(
+                    product.get("_mission") or product.get("obs_collection")
+                ) == "Roman"
+                for product in self.products
+            ):
+                max_workers = min(max_workers, MAX_PARALLEL_ROMAN_DOWNLOADS)
+            workers = min(max_workers, len(self.products))
             if workers:
                 with ThreadPoolExecutor(max_workers=workers) as executor:
                     futures = [executor.submit(worker) for _ in range(workers)]
@@ -207,9 +223,15 @@ class DownloadJob:
             with self._lock:
                 self._state["status"] = "error"
         else:
-            self._clear_state()
-            with self._lock:
-                self._state["status"] = "completed"
+            failed_products = self.failed_products
+            if failed_products:
+                self._save_state("interrupted", failed_products)
+                with self._lock:
+                    self._state["status"] = "error"
+            else:
+                self._clear_state()
+                with self._lock:
+                    self._state["status"] = "completed"
 
     def _download_one(self, index, product):
         destination = self.destination(product)
@@ -227,6 +249,16 @@ class DownloadJob:
                 )
             try:
                 destination.mkdir(parents=True, exist_ok=True)
+                def save_size(size):
+                    updated = update_product_size(product["dataURI"], size)
+                    product["size"] = size
+                    if self.workflow_log:
+                        self.workflow_log.write(
+                            "TÉLÉCHARGEMENT",
+                            f"{filename} : taille vérifiée ({size} octets), "
+                            f"{updated} entrée(s) SQLite actualisée(s).",
+                        )
+
                 roman_asdf = (
                     telescope_key(product.get("_mission") or product.get("obs_collection"))
                     == "Roman"
@@ -240,6 +272,7 @@ class DownloadJob:
                     ),
                     cancellation=self.cancellation,
                     bytes_callback=self._record_bytes,
+                    size_callback=save_size,
                 )
                 if roman_asdf:
                     with self._lock:
@@ -274,6 +307,7 @@ class DownloadJob:
             except Exception as exc:
                 with self._lock:
                     self._state["errors"].append(f"{filename} : {exc}")
+                    self._failed_products.append(product)
                 if self.workflow_log:
                     self.workflow_log.write("TÉLÉCHARGEMENT", f"{filename} : {exc}", "ERROR")
                 self.cancellation.check()

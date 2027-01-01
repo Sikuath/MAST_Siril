@@ -35,8 +35,14 @@ et ouvrir l'interface graphique de Siril.
   [`telescope/ROMAN/download_ROMAN.py`](./telescope/ROMAN/download_ROMAN.py).
   Les règles des autres missions restent dans
   [`core/dictionary.py`](./core/dictionary.py).
-- Vérification de la taille annoncée et de la signature des fichiers téléchargés,
-  puis organisation par cible, mission et identifiant d’observation.
+- Vérification de la taille annoncée par le serveur de téléchargement et de la
+  signature des fichiers téléchargés, reprise automatique des transferts
+  incomplets, puis organisation par cible,
+  mission et identifiant d’observation. Les téléchargements Roman parallèles
+  sont limités à quatre fichiers pour fiabiliser les gros fichiers ASDF. Les
+  transferts toujours incomplets restent conservés et les fichiers en échec
+  peuvent être repris depuis le suivi des téléchargements. Les tailles périmées
+  sont corrigées dans SQLite.
 - Ouverture de l'interface graphique de Siril.
 - Recomposition de trois bandes infrarouges avec palettes prédéfinies ou
   personnelles et export séparé des couches R, V, B et éventuellement L.
@@ -211,7 +217,7 @@ Dans **Recherche MAST** :
    direct est disponible, seule l'image principale de chaque observation est
    proposée ;
    sa taille peut être inconnue avant téléchargement. La signature ASDF et la
-   taille annoncée sont vérifiées ; le contenu scientifique n'est pas validé.
+   taille annoncée par le serveur sont vérifiées ; le contenu scientifique n'est pas validé.
    Le score supérieur indique une préférence
    configurée pour la mission ; c’est une heuristique de classement, pas une
    mesure de qualité scientifique. Les previews ne sont pas les fichiers
@@ -219,8 +225,9 @@ Dans **Recherche MAST** :
    graphique affiche le débit réseau mesuré sur les 60 dernières secondes.
    Un terminal défilant affiche les fichiers en cours. L'option
    **Téléchargement parallèle** permet de télécharger jusqu'à 100 fichiers
-   simultanément ; le débit obtenu dépend de MAST et de votre connexion.
-   Ce choix est conservé lors d'une reprise après pause ou interruption.
+   simultanément (4 pour Roman). Les transferts incomplets sont repris
+   automatiquement ; les échecs restent relançables depuis le suivi.
+   Le choix parallèle est conservé lors d'une reprise après pause ou interruption.
    **Arrêter le téléchargement** interrompt la sélection : les fichiers déjà
    terminés restent disponibles et les fichiers partiels sont supprimés. L'arrêt peut
    prendre plusieurs secondes si MAST ne répond pas ; une connexion sans
@@ -253,6 +260,9 @@ automatiquement. Pour traiter un autre télescope, relancez la détection et
 sélectionnez-le. Par défaut, les résultats vont dans `MOSAICS_JWST`,
 `MOSAICS_HST` ou `MOSAICS_ROMAN`. Avec un dossier de sortie personnalisé, les
 résultats sont écrits directement dans celui-ci.
+La création est bloquée si un téléchargement du dossier est en cours ou en
+échec ; reprenez-le depuis **Recherche MAST** ou confirmez explicitement la
+création avec les seules images disponibles.
 
 Pour limiter la mémoire utilisée, les images et les tableaux de travail sont
 stockés temporairement dans le dossier défini par `mosaic_temp_directory` et

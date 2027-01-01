@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+from core import database
 from core.downloads import DownloadJob, load_pending_download
 from core.diagnostics import DiagnosticLog, WorkflowLog
 from core.mast import DownloadCancellation, DownloadCancelled, download_product
@@ -133,7 +134,7 @@ class DownloadCancellationTests(unittest.TestCase):
         lock = threading.Lock()
         counts = {"active": 0, "max": 0, "started": 0}
 
-        def fake_download(item, destination, progress_callback, cancellation, bytes_callback):
+        def fake_download(item, destination, progress_callback, cancellation, bytes_callback, size_callback):
             with lock:
                 counts["active"] += 1
                 counts["started"] += 1
@@ -173,6 +174,45 @@ class DownloadCancellationTests(unittest.TestCase):
             self.assertEqual(job.snapshot()["downloaded"], 101)
             self.assertAlmostEqual(job.snapshot()["progress"], 1.0)
 
+    def test_parallel_roman_downloads_are_limited_to_four(self):
+        started = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        counts = {"active": 0, "max": 0}
+        products = [product(f"{i}.fits") for i in range(8)]
+        for item in products:
+            item["_mission"] = "ROMAN"
+
+        def fake_download(item, destination, progress_callback, cancellation, bytes_callback, size_callback):
+            with lock:
+                counts["active"] += 1
+                counts["max"] = max(counts["max"], counts["active"])
+                if counts["active"] == 4:
+                    started.set()
+            try:
+                if not release.wait(5):
+                    raise TimeoutError("test timed out")
+                cancellation.check()
+                return "Téléchargé", destination / item["productFilename"]
+            finally:
+                with lock:
+                    counts["active"] -= 1
+
+        with tempfile.TemporaryDirectory() as folder:
+            job = DownloadJob(products, folder, "NGC1433", parallel=True)
+            with patch("core.downloads.download_product", side_effect=fake_download):
+                worker = threading.Thread(target=job.run)
+                worker.start()
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.assertEqual(len(job.snapshot()["active_files"]), 4)
+                    self.assertEqual(counts["max"], 4)
+                finally:
+                    release.set()
+                    worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(job.snapshot()["downloaded"], 8)
+
     def test_parallel_duplicate_destinations_do_not_download_simultaneously(self):
         reading = threading.Event()
         release = threading.Event()
@@ -188,7 +228,8 @@ class DownloadCancellationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             job = DownloadJob([product("a.fits"), product("a.fits")], folder, "M16", parallel=True)
-            with patch("core.mast.urllib.request.urlopen", return_value=BlockingResponse(FITS_DATA)) as urlopen:
+            with patch("core.mast.urllib.request.urlopen", return_value=BlockingResponse(FITS_DATA)) as urlopen, \
+                 patch("core.mast.remote_product_size", return_value=len(FITS_DATA)):
                 worker = threading.Thread(target=job.run)
                 worker.start()
                 try:
@@ -246,7 +287,8 @@ class DownloadCancellationTests(unittest.TestCase):
 
                 class RangeResponse(BytesIO):
                     status = 206
-                    headers = {"Content-Length": str(len(FITS_DATA) - split)}
+                    headers = {"Content-Length": str(len(FITS_DATA) - split),
+                               "Content-Range": f"bytes {split}-{len(FITS_DATA) - 1}/{len(FITS_DATA)}"}
 
                 state_file = Path(folder) / "pending.json"
                 products = [product(f"{i}.fits") for i in range(101)]
@@ -254,7 +296,8 @@ class DownloadCancellationTests(unittest.TestCase):
                 queued_part = job.destination(products[-1]) / "100.fits.part"
                 queued_part.parent.mkdir(parents=True)
                 queued_part.write_bytes(FITS_DATA[:split])
-                with patch("core.mast.urllib.request.urlopen", side_effect=lambda *a, **k: BlockingResponse(FITS_DATA)):
+                with patch("core.mast.urllib.request.urlopen", side_effect=lambda *a, **k: BlockingResponse(FITS_DATA)), \
+                     patch("core.mast.remote_product_size", return_value=len(FITS_DATA)):
                     worker = threading.Thread(target=job.run)
                     worker.start()
                     try:
@@ -281,7 +324,7 @@ class DownloadCancellationTests(unittest.TestCase):
                 with patch(
                     "core.mast.urllib.request.urlopen",
                     side_effect=lambda *a, **k: RangeResponse(FITS_DATA[split:]),
-                ) as urlopen:
+                ) as urlopen, patch("core.mast.remote_product_size", return_value=len(FITS_DATA)):
                     resumed.run()
                 self.assertEqual(urlopen.call_count, 101)
                 self.assertTrue(all(call.args[0].get_header("Range") == f"bytes={split}-"
@@ -316,7 +359,8 @@ class DownloadCancellationTests(unittest.TestCase):
                 download_product(selected, Path(folder), bytes_callback=received.append)
             self.assertEqual(sum(received), len(FITS_DATA))
             received.clear()
-            download_product(selected, Path(folder), bytes_callback=received.append)
+            with patch("core.mast.remote_product_size", return_value=len(FITS_DATA)):
+                download_product(selected, Path(folder), bytes_callback=received.append)
             self.assertEqual(received, [])
 
     def test_slow_download_does_not_use_the_short_cancellation_timeout(self):
@@ -336,6 +380,145 @@ class DownloadCancellationTests(unittest.TestCase):
                 )
             self.assertEqual(result, "Téléchargé")
             self.assertEqual(path.read_bytes(), FITS_DATA)
+
+    def test_incomplete_download_resumes_from_received_bytes(self):
+        selected = product("interrupted-image.fits")
+        split = len(FITS_DATA) // 2
+        initial = response(FITS_DATA[:split])
+        initial.headers = {"Content-Length": str(len(FITS_DATA))}
+
+        class RangeResponse(BytesIO):
+            status = 206
+            headers = {"Content-Length": str(len(FITS_DATA) - split),
+                       "Content-Range": f"bytes {split}-{len(FITS_DATA) - 1}/{len(FITS_DATA)}"}
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch(
+                "core.mast.urllib.request.urlopen",
+                side_effect=[initial, RangeResponse(FITS_DATA[split:])],
+            ) as urlopen:
+                result, path = download_product(selected, Path(folder))
+
+            self.assertEqual(result, "Téléchargé")
+            self.assertEqual(path.read_bytes(), FITS_DATA)
+            self.assertEqual(urlopen.call_count, 2)
+            self.assertEqual(
+                urlopen.call_args_list[1].args[0].get_header("Range"),
+                f"bytes={split}-",
+            )
+
+    def test_complete_partial_with_stale_cached_size_is_reused_and_cache_fixed(self):
+        selected = product("image.fits")
+        selected["size"] += 100
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(database, "DB_PATH", Path(folder) / "test.db"):
+            database.init_database()
+            search_id = database.save_search("target", 0.1, "JWST")
+            database.save_observations(search_id, [{"obsid": "123"}])
+            database.save_observation_products("123", [selected])
+            job = DownloadJob([selected], folder, "M16")
+            destination = job.destination(selected)
+            destination.mkdir(parents=True)
+            (destination / "image.fits.part").write_bytes(FITS_DATA)
+            with patch("core.mast.remote_product_size", return_value=len(FITS_DATA)), \
+                 patch("core.mast.urllib.request.urlopen") as urlopen:
+                job.run()
+            self.assertEqual(job.snapshot()["status"], "completed")
+            self.assertEqual((destination / "image.fits").read_bytes(), FITS_DATA)
+            urlopen.assert_not_called()
+            self.assertEqual(selected["size"], len(FITS_DATA))
+            self.assertEqual(database.get_observation_products("123")[0]["size"], len(FITS_DATA))
+
+    def test_fresh_download_uses_server_size_instead_of_cached_size(self):
+        selected = product("image.fits")
+        selected["size"] += 100
+        sizes = []
+        with tempfile.TemporaryDirectory() as folder, \
+             patch("core.mast.urllib.request.urlopen", return_value=response(FITS_DATA)):
+            _, path = download_product(selected, Path(folder), size_callback=sizes.append)
+            self.assertEqual(path.read_bytes(), FITS_DATA)
+        self.assertEqual(sizes, [len(FITS_DATA)])
+
+    def test_cache_update_error_is_reported_without_losing_download(self):
+        selected = product("image.fits")
+        selected["size"] += 100
+        with tempfile.TemporaryDirectory() as folder:
+            job = DownloadJob([selected], folder, "M16")
+            with patch("core.mast.urllib.request.urlopen", return_value=response(FITS_DATA)), \
+                 patch("core.downloads.update_product_size", side_effect=OSError("SQLite inaccessible")):
+                job.run()
+            self.assertEqual(job.snapshot()["status"], "error")
+            self.assertIn("SQLite inaccessible", job.snapshot()["errors"][0])
+            self.assertEqual((job.destination(selected) / "image.fits").read_bytes(), FITS_DATA)
+            self.assertEqual(selected["size"], len(FITS_DATA) + 100)
+
+    def test_invalid_content_range_does_not_append_or_delete_partial_file(self):
+        selected = product("image.fits")
+        partial = FITS_DATA[:1000]
+        reply = response(FITS_DATA[1000:])
+        reply.status = 206
+        reply.headers["Content-Range"] = f"bytes 999-{len(FITS_DATA) - 1}/{len(FITS_DATA)}"
+        with tempfile.TemporaryDirectory() as folder:
+            part = Path(folder) / "image.fits.part"
+            part.write_bytes(partial)
+            with patch("core.mast.remote_product_size", return_value=len(FITS_DATA)), \
+                 patch("core.mast.urllib.request.urlopen", return_value=reply):
+                with self.assertRaisesRegex(RuntimeError, "reprise incohérente"):
+                    download_product(selected, Path(folder))
+            self.assertEqual(part.read_bytes(), partial)
+
+    def test_partial_file_is_kept_for_resume_after_automatic_retries(self):
+        selected = product("interrupted-image.fits")
+
+        def partial_response(request, timeout):
+            range_header = request.get_header("Range")
+            offset = int(range_header[6:-1]) if range_header else 0
+            remaining = FITS_DATA[offset:]
+            response_data = BytesIO(remaining[: max(1, len(remaining) // 2)])
+            response_data.status = 206 if range_header else 200
+            response_data.headers = {"Content-Length": str(len(remaining))}
+            if range_header:
+                response_data.headers["Content-Range"] = (
+                    f"bytes {offset}-{len(FITS_DATA) - 1}/{len(FITS_DATA)}"
+                )
+            return response_data
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch(
+                "core.mast.urllib.request.urlopen",
+                side_effect=partial_response,
+            ) as urlopen:
+                with self.assertRaisesRegex(RuntimeError, "Téléchargement interrompu"):
+                    download_product(selected, Path(folder))
+
+            part = Path(folder) / "interrupted-image.fits.part"
+            self.assertTrue(part.exists())
+            self.assertGreater(part.stat().st_size, 0)
+            partial_size = part.stat().st_size
+            self.assertEqual(urlopen.call_count, 3)
+
+            def finish_response(request, timeout):
+                offset = int(request.get_header("Range")[6:-1])
+                response_data = BytesIO(FITS_DATA[offset:])
+                response_data.status = 206
+                response_data.headers = {
+                    "Content-Length": str(len(FITS_DATA) - offset),
+                    "Content-Range": f"bytes {offset}-{len(FITS_DATA) - 1}/{len(FITS_DATA)}",
+                }
+                return response_data
+
+            with patch("core.mast.remote_product_size", return_value=len(FITS_DATA)), patch(
+                "core.mast.urllib.request.urlopen",
+                side_effect=finish_response,
+            ) as urlopen:
+                result, path = download_product(selected, Path(folder))
+
+            self.assertEqual(result, "Téléchargé")
+            self.assertEqual(path.read_bytes(), FITS_DATA)
+            self.assertEqual(
+                urlopen.call_args.args[0].get_header("Range"),
+                f"bytes={partial_size}-",
+            )
 
     def test_cancel_closes_active_response_and_unblocks_download(self):
         reading = threading.Event()
@@ -435,7 +618,8 @@ class DownloadCancellationTests(unittest.TestCase):
 
         class RangeResponse(BytesIO):
             status = 206
-            headers = {"Content-Length": str(len(FITS_DATA) - split)}
+            headers = {"Content-Length": str(len(FITS_DATA) - split),
+                       "Content-Range": f"bytes {split}-{len(FITS_DATA) - 1}/{len(FITS_DATA)}"}
 
         with tempfile.TemporaryDirectory() as folder:
             state_file = Path(folder) / "state" / "pending.json"
@@ -460,7 +644,7 @@ class DownloadCancellationTests(unittest.TestCase):
                 with patch(
                     "core.mast.urllib.request.urlopen",
                     return_value=RangeResponse(FITS_DATA[split:]),
-                ) as urlopen:
+                ) as urlopen, patch("core.mast.remote_product_size", return_value=len(FITS_DATA)):
                     resumed.run()
             self.assertEqual(urlopen.call_args.args[0].get_header("Range"), f"bytes={split}-")
             self.assertEqual(sum(call.args[0] for call in record.call_args_list), len(FITS_DATA) - split)
@@ -471,16 +655,30 @@ class DownloadCancellationTests(unittest.TestCase):
 
     def test_failure_is_reported_and_next_product_is_downloaded(self):
         broken = product("broken.fits")
-        del broken["dataURI"]
+
+        def fake_download(item, destination, **kwargs):
+            if item["productFilename"] == "broken.fits":
+                raise RuntimeError("network interrupted")
+            return "Téléchargé", destination / item["productFilename"]
+
         with tempfile.TemporaryDirectory() as folder:
-            job = DownloadJob([broken, product("valid.fits")], folder, "M16")
-            with patch("core.mast.urllib.request.urlopen", return_value=response(FITS_DATA)):
+            state_file = Path(folder) / "pending.json"
+            job = DownloadJob(
+                [broken, product("valid.fits")],
+                folder,
+                "M16",
+                state_file=state_file,
+            )
+            with patch("core.downloads.download_product", side_effect=fake_download):
                 job.run()
             state = job.snapshot()
-            self.assertEqual(state["status"], "completed")
+            self.assertEqual(state["status"], "error")
             self.assertEqual(state["downloaded"], 1)
             self.assertEqual(len(state["errors"]), 1)
-            self.assertIn("dataURI", state["errors"][0])
+            self.assertIn("network interrupted", state["errors"][0])
+            self.assertEqual(job.failed_products, [broken])
+            pending = load_pending_download(state_file)
+            self.assertEqual(pending["products"], [broken])
 
     def test_cancel_during_connection_timeout_is_not_reported_as_failure(self):
         connecting = threading.Event()

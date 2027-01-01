@@ -647,6 +647,29 @@ def get_observation_products(
     return products
 
 
+def update_product_size(data_uri: str, size: int) -> int:
+    """Met à jour la taille d'un produit pour toutes ses observations en cache."""
+    import json
+
+    if not data_uri or size <= 0:
+        raise ValueError("URI ou taille de produit invalide.")
+    with database_connection() as connection:
+        rows = connection.execute(
+            "SELECT obsid, product_id, metadata_json FROM products WHERE data_uri = ?",
+            (data_uri,),
+        ).fetchall()
+        for row in rows:
+            metadata = json.loads(row["metadata_json"])
+            metadata["size"] = size
+            connection.execute(
+                """UPDATE products SET size_bytes = ?, metadata_json = ?
+                   WHERE obsid = ? AND product_id = ?""",
+                (size, json.dumps(metadata, ensure_ascii=False, default=str, sort_keys=True),
+                 row["obsid"], row["product_id"]),
+            )
+    return len(rows)
+
+
 def save_observation_products(
     obsid: str,
     products: list[dict],

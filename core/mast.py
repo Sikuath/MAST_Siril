@@ -912,7 +912,8 @@ def product_filename(product):
 
 
 def download_product(
-    product, destination, progress_callback=None, cancellation=None, bytes_callback=None
+    product, destination, progress_callback=None, cancellation=None, bytes_callback=None,
+    size_callback=None,
 ):
     if cancellation:
         cancellation.check()
@@ -923,39 +924,82 @@ def download_product(
     filename = product_filename(product)
     final_path = destination / filename
     temp_path = destination / (filename + ".part")
-    expected_size = product_size(product)
-    if filename.lower().endswith(".asdf") and not expected_size:
-        expected_size = remote_product_size(data_uri, cancellation)
+    expected_size = 0
+
+    def finish(result, path, verified_size):
+        size = path.stat().st_size
+        if size_callback and verified_size and size != product_size(product):
+            size_callback(size)
+        return result, path
 
     if final_path.exists():
+        expected_size = remote_product_size(data_uri, cancellation)
         try:
             validate_product(final_path, filename, expected_size or None, cancellation)
-            return "Déjà présent", final_path
         except RuntimeError as exc:
             raise RuntimeError(
                 f"Le fichier existant est invalide et a été conservé : {final_path} ({exc})"
             ) from exc
+        return finish("Déjà présent", final_path, expected_size)
 
     offset = temp_path.stat().st_size if temp_path.exists() else 0
-    try:
-        return _fetch_product(
-            data_uri, temp_path, final_path, expected_size, offset,
-            progress_callback, cancellation, bytes_callback,
-        )
-    except urllib.error.HTTPError as exc:
-        if exc.code != 416 or not offset:
-            raise
-    # Le fichier partiel ne correspond plus au serveur : on repart de zéro.
-    temp_path.unlink(missing_ok=True)
-    return _fetch_product(
-        data_uri, temp_path, final_path, expected_size, 0,
-        progress_callback, cancellation, bytes_callback,
-    )
+    if offset:
+        expected_size = remote_product_size(data_uri, cancellation)
+        if offset > expected_size:
+            raise RuntimeError(
+                f"Le fichier partiel dépasse la taille du serveur et a été conservé : {temp_path}"
+            )
+        if offset == expected_size:
+            validate_product(temp_path, filename, expected_size, cancellation)
+            temp_path.replace(final_path)
+            return finish("Téléchargé", final_path, expected_size)
+
+    for attempt in range(3):
+        try:
+            result, path, verified_size = _fetch_product(
+                data_uri, temp_path, final_path, expected_size, offset,
+                progress_callback, cancellation, bytes_callback,
+                preserve_partial_on_error=True,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code != 416 or not offset:
+                temp_path.unlink(missing_ok=True)
+                raise
+            # Le fichier partiel ne correspond plus au serveur : on repart de zéro.
+            temp_path.unlink(missing_ok=True)
+            offset = 0
+        except (OSError, RuntimeError) as exc:
+            if offset and str(exc).startswith("Réponse de reprise"):
+                raise
+            actual_size = temp_path.stat().st_size if temp_path.exists() else 0
+            retryable = (
+                isinstance(exc, OSError)
+                or "Téléchargement interrompu" in str(exc)
+                or "Taille incomplète" in str(exc)
+            )
+            has_remaining_bytes = (
+                actual_size > 0
+                and (not expected_size or actual_size < expected_size)
+            )
+            can_resume = (
+                attempt < 2
+                and has_remaining_bytes
+                and retryable
+            )
+            if not can_resume:
+                if attempt < 2 or not (has_remaining_bytes and retryable):
+                    temp_path.unlink(missing_ok=True)
+                raise
+            offset = actual_size
+        else:
+            return finish(result, path, verified_size)
+
+    raise RuntimeError("Le téléchargement n’a pas pu être terminé après 3 essais.")
 
 
 def _fetch_product(
     data_uri, temp_path, final_path, expected_size, offset,
-    progress_callback, cancellation, bytes_callback,
+    progress_callback, cancellation, bytes_callback, preserve_partial_on_error=False,
 ):
     headers = {"User-Agent": f"MAST-Siril-Explorer/{APP_VERSION}"}
     if offset:
@@ -974,7 +1018,19 @@ def _fetch_product(
                 resumed = bool(offset) and getattr(response, "status", 200) == 206
                 response_size = int(response.headers.get("Content-Length", 0) or 0)
                 if resumed:
+                    content_range = response.headers.get("Content-Range", "")
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
+                    if not match:
+                        raise RuntimeError("Réponse de reprise sans Content-Range valide.")
+                    start, end, total = map(int, match.groups())
+                    if (start != offset or end < start or end >= total
+                            or (response_size and response_size != end - start + 1)
+                            or (expected_size and total != expected_size)):
+                        raise RuntimeError("Réponse de reprise incohérente avec le fichier demandé.")
+                    expected_size = total
                     response_size += offset
+                else:
+                    expected_size = response_size
                 total_size = response_size or expected_size
                 if final_path.name.lower().endswith(".asdf") and not total_size:
                     raise RuntimeError("Taille du fichier ASDF indisponible sur MAST.")
@@ -1007,12 +1063,17 @@ def _fetch_product(
                 if cancellation:
                     cancellation.check()
                 temp_path.replace(final_path)
-                return "Téléchargé", final_path
+                return "Téléchargé", final_path, expected_size
             finally:
                 if cancellation:
                     cancellation.detach_response(response)
     except Exception as exc:
-        keep_partial = bool(cancellation and cancellation.paused)
+        keep_partial = bool(
+            cancellation and cancellation.paused
+        ) or bool(
+            preserve_partial_on_error
+            and not (cancellation and cancellation.cancelled)
+        )
         if temp_path.exists() and not keep_partial:
             temp_path.unlink()
         if cancellation and cancellation.cancelled:

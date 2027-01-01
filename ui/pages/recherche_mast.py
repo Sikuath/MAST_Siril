@@ -21,7 +21,7 @@ from ui.coverage import render_observation_coverage
 from ui.observation_table import declare_observation_table
 from ui.download_resume import start_download
 from ui.workflow_log import show_workflow_log, start_workflow_log
-from core.downloads import MAX_PARALLEL_DOWNLOADS
+from core.downloads import MAX_PARALLEL_DOWNLOADS, MAX_PARALLEL_ROMAN_DOWNLOADS
 from core.mast import (
     MISSIONS,
     MastRequestCancellation,
@@ -572,21 +572,6 @@ def run_mast_search(job):
                     "Aucune requête MAST nécessaire."
                 )
 
-        # Recherche d'un résultat identique encore valide dans SQLite.
-        try:
-            observations = get_cached_search_observations(
-                ra=ra,
-                dec=dec,
-                radius=job["radius"],
-                mission=job["mission"],
-            )
-        except Exception as exc:
-            observations = None
-            diagnostic_log.warning(
-                f"Lecture SQLite impossible : {exc}. "
-                "Interrogation de MAST."
-            )
-
         if observations is not None:
             diagnostic_log.success(
                 f"SQLite : {len(observations)} observations réutilisées. "
@@ -969,10 +954,15 @@ def render_download_controls(
     parallel = False
     if products:
         parallel = st.checkbox(
-            f"Téléchargement parallèle ({MAX_PARALLEL_DOWNLOADS} fichiers maximum)",
+            f"Téléchargement parallèle ({MAX_PARALLEL_DOWNLOADS} fichiers maximum, "
+            f"{MAX_PARALLEL_ROMAN_DOWNLOADS} pour Roman)",
             key="parallel_download",
             disabled=running,
-            help=f"Télécharge jusqu'à {MAX_PARALLEL_DOWNLOADS} fichiers simultanément ; le débit dépend de MAST et de votre connexion.",
+            help=(
+                f"Télécharge jusqu'à {MAX_PARALLEL_DOWNLOADS} fichiers simultanément "
+                f"({MAX_PARALLEL_ROMAN_DOWNLOADS} pour Roman afin de fiabiliser "
+                "les gros fichiers ASDF). Le débit dépend de MAST et de votre connexion."
+            ),
         )
     if products and st.button(
         "⬇️ Télécharger la sélection", type="primary", disabled=running
@@ -1106,6 +1096,24 @@ def render_download_controls(
         st.warning("Téléchargement arrêté. Les fichiers déjà terminés sont conservés.")
     elif state["status"] == "error" or state["errors"]:
         st.error("Téléchargements terminés avec des erreurs.")
+        if job.failed_products and st.button(
+            "↻ Reprendre les téléchargements en échec",
+            key="retry_failed_downloads",
+        ):
+            try:
+                start_download(
+                    job.failed_products,
+                    job.root,
+                    job.target,
+                    parallel=job.parallel,
+                    workflow_log_path=(
+                        job.workflow_log.path if job.workflow_log else None
+                    ),
+                )
+            except (OSError, RuntimeError) as exc:
+                st.error(f"Impossible de reprendre le téléchargement : {exc}")
+                return
+            st.rerun(scope="fragment")
     else:
         st.success("Tous les fichiers sélectionnés sont vérifiés.")
     st.write(f"{state['downloaded']} téléchargé(s), {state['skipped']} déjà présent(s).")

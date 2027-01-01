@@ -75,13 +75,13 @@ class RomanRulesTests(unittest.TestCase):
                 status, path = download_product(product, Path(folder))
             self.assertEqual(status, "Téléchargé")
             self.assertEqual(path.read_bytes(), content)
-            with patch("core.mast._open_product") as urlopen:
+            with patch("core.mast.remote_product_size", return_value=len(content)):
                 status, _ = download_product(product, Path(folder))
             self.assertEqual(status, "Déjà présent")
-            urlopen.assert_not_called()
             path.write_bytes(b"not an ASDF file")
-            with self.assertRaisesRegex(RuntimeError, "invalide et a été conservé"):
-                download_product(product, Path(folder))
+            with patch("core.mast.remote_product_size", return_value=len(content)):
+                with self.assertRaisesRegex(RuntimeError, "invalide et a été conservé"):
+                    download_product(product, Path(folder))
             self.assertTrue(path.exists())
 
     def test_download_rejects_invalid_asdf_and_removes_partial(self):
@@ -153,25 +153,27 @@ class RomanRulesTests(unittest.TestCase):
                     download_product(product, Path(folder))
             self.assertTrue(path.exists())
 
-    def test_asdf_without_metadata_size_checks_download_against_remote_size(self):
+    def test_asdf_truncated_against_response_size_is_rejected(self):
         content = b"#ASDF 1.0.0\n#ASDF_STANDARD 1.5.0\n"
         product = {
             "dataURI": "mast:ROMAN/product/r_cal.asdf",
             "productFilename": "r_cal.asdf",
         }
-        size_response = BytesIO(b"#")
-        size_response.status = 206
-        size_response.headers = {"Content-Range": f"bytes 0-0/{len(content) + 10}"}
-        download_response = BytesIO(content)
-        download_response.headers = {"Content-Length": str(len(content))}
+        def truncated_response(request, timeout):
+            offset = len(content) if request.get_header("Range") else 0
+            result = BytesIO(b"" if offset else content)
+            result.status = 206 if offset else 200
+            result.headers = {"Content-Length": str(len(content) + 10 - offset)}
+            if offset:
+                result.headers["Content-Range"] = (
+                    f"bytes {offset}-{len(content) + 9}/{len(content) + 10}"
+                )
+            return result
         with tempfile.TemporaryDirectory() as folder:
-            with patch(
-                "core.mast._open_product",
-                side_effect=[size_response, download_response],
-            ):
-                with self.assertRaisesRegex(RuntimeError, "Taille incomplète"):
+            with patch("core.mast._open_product", side_effect=truncated_response):
+                with self.assertRaisesRegex(RuntimeError, "Téléchargement interrompu"):
                     download_product(product, Path(folder))
-            self.assertEqual(list(Path(folder).iterdir()), [])
+            self.assertEqual((Path(folder) / "r_cal.asdf.part").read_bytes(), content)
 
     def test_s3_redirect_omits_default_port_but_preserves_range(self):
         request = urllib.request.Request(

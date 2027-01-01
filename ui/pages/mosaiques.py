@@ -16,6 +16,7 @@ from astropy.io import fits
 from core.gpu_monitor import GPUUtilizationError, NvidiaGPUMonitor
 from core.diagnostics import WorkflowLog
 from core.siril import get_data_directory, get_mosaic_temp_directory
+from ui.download_resume import load_pending_download, pending_download_matches_source
 from ui.workflow_log import show_workflow_log, start_workflow_log
 
 
@@ -269,6 +270,30 @@ def render():
             "et Roman *_cal.fits/*_coadd.fits convertis par MAST_Siril."
         ),
     )
+    pending_download = load_pending_download()
+    active_download = st.session_state.get("download_job")
+    if active_download:
+        active_state = active_download.snapshot()["status"]
+        if active_state in ("running", "paused", "error"):
+            pending_download = {
+                "root": active_download.root,
+                "target": active_download.target,
+            }
+    incomplete_download = pending_download_matches_source(
+        source_folder, pending_download
+    )
+    allow_incomplete = False
+    if incomplete_download:
+        st.warning(
+            "Des téléchargements pour ce dossier sont en cours ou en échec. "
+            "Reprenez-les depuis Recherche MAST avant de créer la mosaïque."
+        )
+        allow_incomplete = st.checkbox(
+            "Créer quand même une mosaïque avec les images disponibles",
+            key="allow_mosaic_with_incomplete_download",
+        )
+    else:
+        st.session_state.pop("allow_mosaic_with_incomplete_download", None)
     output_folder = st.text_input(
         "Dossier de sortie (facultatif)",
         help=(
@@ -284,7 +309,11 @@ def render():
         pending_source = None
 
     telescope = None
-    if st.button("🧩 Créer les mosaïques", type="primary"):
+    if st.button(
+        "🧩 Créer les mosaïques",
+        type="primary",
+        disabled=incomplete_download and not allow_incomplete,
+    ):
         log = st.session_state.get("workflow_log")
         if log is None:
             try:
@@ -331,7 +360,10 @@ def render():
             )
         if choice == "ROMAN":
             configure_roman_mosaic()
-        if st.button("Lancer le traitement sélectionné"):
+        if st.button(
+            "Lancer le traitement sélectionné",
+            disabled=incomplete_download and not allow_incomplete,
+        ):
             if choice is None:
                 st.warning("Choisissez un télescope à traiter.")
                 return

@@ -14,6 +14,7 @@ from streamlit.testing.v1 import AppTest
 
 from core.gpu_monitor import GPUUtilizationError
 from core.diagnostics import WorkflowLog
+from ui.download_resume import pending_download_matches_source
 
 
 class MosaicPageTests(unittest.TestCase):
@@ -27,6 +28,25 @@ class MosaicPageTests(unittest.TestCase):
         data_directory = patch("core.siril.get_data_directory", return_value=temporary.name)
         data_directory.start()
         self.addCleanup(data_directory.stop)
+
+    def test_pending_download_blocks_mosaics_for_related_source_folders(self):
+        pending = {"root": self.temp_directory, "target": "NGC_1433"}
+        self.assertTrue(
+            pending_download_matches_source(
+                Path(self.temp_directory) / "NGC_1433", pending
+            )
+        )
+        self.assertTrue(pending_download_matches_source(self.temp_directory, pending))
+        self.assertTrue(
+            pending_download_matches_source(
+                Path(self.temp_directory) / "NGC_1433" / "ROMAN", pending
+            )
+        )
+        self.assertFalse(
+            pending_download_matches_source(
+                Path(self.temp_directory) / "M16", pending
+            )
+        )
 
     def test_selects_existing_workflow_log_after_restart(self):
         data_directory = str(Path(self.temp_directory).parent)

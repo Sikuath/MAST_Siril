@@ -14,6 +14,20 @@ from core.siril import get_data_directory
 from ui.workflow_log import start_workflow_log
 
 
+def pending_download_matches_source(source_folder, pending):
+    if not pending:
+        return False
+    source = Path(source_folder).expanduser().resolve()
+    download = (
+        Path(pending["root"]).expanduser() / pending["target"]
+    ).resolve()
+    return (
+        source == download
+        or source in download.parents
+        or download in source.parents
+    )
+
+
 def start_download(products, root, target, parallel=False, workflow_log_path=None):
     log = st.session_state.get("workflow_log")
     if workflow_log_path:

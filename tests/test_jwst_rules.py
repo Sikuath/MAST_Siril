@@ -152,11 +152,10 @@ class JWSTRulesTests(unittest.TestCase):
                 status, path = download_product(product, Path(folder))
             self.assertEqual(status, "Téléchargé")
             self.assertEqual(path.read_bytes(), fits_data)
-            with patch("core.mast.urllib.request.urlopen") as urlopen:
+            with patch("core.mast.remote_product_size", return_value=len(fits_data)):
                 status, existing_path = download_product(product, Path(folder))
             self.assertEqual(status, "Déjà présent")
             self.assertEqual(existing_path, path)
-            urlopen.assert_not_called()
 
 
 if __name__ == "__main__":

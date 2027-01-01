@@ -48,6 +48,24 @@ class ProductDatabaseTests(unittest.TestCase):
             database.save_observation_products("1", [product, product], observation=observation)
         self.assertEqual(database.get_observation_products("1", observation=observation), [product])
 
+    def test_update_size_preserves_metadata_and_updates_all_associations(self):
+        first = {"dataURI": "mast:JWST/product/shared.fits", "_obsid": "1", "size": 20}
+        second = {**first, "_obsid": "2"}
+        other = {"dataURI": "mast:JWST/product/other.fits", "_obsid": "2", "size": 9}
+        database.save_observation_products("1", [first])
+        database.save_observation_products("2", [second, other])
+
+        self.assertEqual(database.update_product_size(first["dataURI"], 10), 2)
+        self.assertEqual(database.get_observation_products("1"), [{**first, "size": 10}])
+        self.assertCountEqual(
+            database.get_observation_products("2"), [{**second, "size": 10}, other]
+        )
+        with database.database_connection() as connection:
+            sizes = connection.execute(
+                "SELECT size_bytes FROM products WHERE data_uri = ?", (first["dataURI"],)
+            ).fetchall()
+        self.assertEqual([row["size_bytes"] for row in sizes], [10, 10])
+
     def test_migration_preserves_products_and_invalidates_old_cache(self):
         product = {"dataURI": "mast:JWST/product/shared.fits", "_obsid": "1"}
         with database.database_connection() as connection:

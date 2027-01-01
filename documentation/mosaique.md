@@ -11,6 +11,10 @@ images compatibles JWST, HST et Roman. Si plusieurs missions sont présentes,
 choisissez celle à traiter ; si une seule est détectée, son traitement est
 lancé directement. Pour traiter une autre mission, relancez la détection et
 choisissez-la.
+Si un téléchargement de ce dossier est encore en cours ou en échec, la création
+est bloquée pour éviter une mosaïque incomplète. Reprenez le téléchargement dans
+**Recherche MAST** avant de relancer, ou confirmez explicitement la création
+avec les seules images disponibles.
 
 Par défaut, les résultats sont enregistrés dans un sous-dossier du répertoire
 des images :
