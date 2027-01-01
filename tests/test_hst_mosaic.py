@@ -1,5 +1,6 @@
 import os
 import json
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -32,6 +33,7 @@ def write_hst_image(path, extensions=1):
             "FILTER1": "F606W",
             "FILTER2": "CLEAR2L",
             "BUNIT": "ELECTRONS/S",
+            "FILENAME": path.name,
         }
     )
     wcs = WCS(naxis=2)
@@ -95,10 +97,10 @@ class HSTMosaicTests(unittest.TestCase):
                     fits.PrimaryHDU(header=primary),
                     fits.ImageHDU(data=data, header=wcs.to_header(), name="SCI"),
                 ]
+                weights = np.ones_like(data)
                 if index == 0:
-                    weights = np.ones_like(data)
                     weights[45:56, 70:81] = 0
-                    hdus.append(fits.ImageHDU(data=weights, name="WHT"))
+                hdus.append(fits.ImageHDU(data=weights, name="WHT"))
                 fits.HDUList(hdus).writeto(source / f"image{index}_drz.fits")
 
             log = StringIO()
@@ -107,7 +109,6 @@ class HSTMosaicTests(unittest.TestCase):
                 metadata, images = next(iter(groups.items()))
                 self.assertTrue(create_mosaic(images, metadata, source))
             self.assertEqual(ignored, [])
-            self.assertIn("sans carte WHT", log.getvalue())
             self.assertIn("pixels valides=", log.getvalue())
             self.assertIn("zéros finis=", log.getvalue())
             self.assertIn("CRVAL=", log.getvalue())
@@ -136,6 +137,176 @@ class HSTMosaicTests(unittest.TestCase):
                 groups, ignored = discover_images(Path(folder))
             self.assertFalse(groups)
             self.assertIn("WHT incompatible", ignored[0][1])
+
+    def test_drizzled_images_without_wht_are_excluded_but_flt_is_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            for name in ("no_weight_drz.fits", "no_weight_drc.fits", "exposure_flt.fits"):
+                write_hst_image(source / name)
+            with redirect_stdout(StringIO()):
+                groups, ignored = discover_images(source)
+            self.assertEqual([key[0] for key in groups], ["flt"])
+            self.assertEqual(len(ignored), 2)
+            self.assertTrue(all("sans carte WHT" in reason for _, reason in ignored))
+
+    def test_only_the_science_extension_without_matching_wht_is_excluded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "two_chips_drz.fits"
+            write_hst_image(path, extensions=2)
+            with fits.open(path, mode="update") as hdul:
+                hdul[1].header["EXTVER"] = 1
+                hdul[2].header["EXTVER"] = 2
+                weight = fits.ImageHDU(data=np.ones((4, 4)), name="WHT")
+                weight.header["EXTVER"] = 1
+                hdul.append(weight)
+            with redirect_stdout(StringIO()):
+                groups, ignored = discover_images(Path(folder))
+            self.assertEqual(len(next(iter(groups.values()))), 1)
+            self.assertEqual(len(ignored), 1)
+            self.assertIn("SCI 2 sans carte WHT", ignored[0][1])
+
+    def test_partial_science_file_does_not_replace_complete_exposure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            for name, extensions in (("a_partial_drz.fits", 2), ("z_complete_drz.fits", 1)):
+                path = source / name
+                write_hst_image(path, extensions=extensions)
+                with fits.open(path, mode="update") as hdul:
+                    hdul[0].header["NDRIZIM"] = 1
+                    hdul[0].header["D001DATA"] = "ibdz11agq_flt.fits[sci,1]"
+                    for index in range(1, extensions + 1):
+                        hdul[index].header["EXTVER"] = index
+                    weight = fits.ImageHDU(data=np.ones((4, 4)), name="WHT")
+                    weight.header["EXTVER"] = 1
+                    hdul.append(weight)
+            with redirect_stdout(StringIO()):
+                groups, ignored = discover_images(source)
+            self.assertEqual(len(next(iter(groups.values()))), 2)
+            self.assertEqual(len(ignored), 1)
+            self.assertIn("sans carte WHT", ignored[0][1])
+
+    def test_only_unusable_drizzled_images_report_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write_hst_image(Path(folder) / "no_weight_drz.fits")
+            output = StringIO()
+            with patch(
+                "sys.argv", ["mosaic", folder, "--temp-dir", folder, "--compute-mode", "cpu"]
+            ), redirect_stdout(output), self.assertRaises(SystemExit) as exc:
+                HST_Mosaic.main()
+            self.assertEqual(exc.exception.code, 1)
+            self.assertIn("sans carte WHT", output.getvalue())
+            self.assertIn("aucune image HST exploitable", output.getvalue())
+
+    def test_identical_files_are_ignored_even_in_different_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            (source / "a").mkdir()
+            (source / "b").mkdir()
+            original = source / "a" / "image_flt.fits"
+            copy = source / "b" / "renamed_flt.fits"
+            write_hst_image(original)
+            shutil.copyfile(original, copy)
+            with redirect_stdout(StringIO()):
+                groups, ignored = discover_images(source)
+            self.assertEqual(len(next(iter(groups.values()))), 1)
+            self.assertEqual(ignored, [(copy, f"Copie identique de {original}")])
+
+    def test_prefers_combined_drizzled_products_with_fully_known_exposures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+
+            def make_image(name, exposures, suffix="flt"):
+                path = source / name
+                write_hst_image(path)
+                with fits.open(path, mode="update") as hdul:
+                    hdul.append(fits.ImageHDU(data=np.ones((4, 4)), name="WHT"))
+                    if exposures is not None:
+                        hdul[0].header["NDRIZIM"] = len(exposures)
+                        for index, exposure in enumerate(exposures, 1):
+                            hdul[0].header[f"D{index:03d}DATA"] = f"{exposure}_{suffix}.fits[sci,1]"
+                return path
+
+            native = make_image("ibdz11020_drz.fits", ("ibdz11agq", "ibdz11apq"))
+            alternate = make_image(
+                "hst_alternate_drz.fits", ("ibdz11agq", "ibdz11apq"), "flc"
+            )
+            subset = make_image("subset_drz.fits", ("ibdz11agq",))
+            partial = make_image("partial_drz.fits", ("ibdz11agq", "ibdz11b0q"))
+            unknown = make_image("unknown_drz.fits", None)
+            output = StringIO()
+            with redirect_stdout(output):
+                groups, ignored = discover_images(source)
+            retained = {image["filename"] for image in next(iter(groups.values()))}
+            self.assertEqual(retained, {native, partial, unknown})
+            self.assertEqual({filename for filename, _ in ignored}, {alternate, subset})
+            self.assertTrue(all("déjà représentées" in reason for _, reason in ignored))
+            self.assertIn("partagent des expositions", output.getvalue())
+            self.assertIn("métadonnées insuffisantes", output.getvalue())
+
+    def test_distinct_detector_chips_are_not_treated_as_duplicate_exposures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            for chip in (1, 2):
+                path = source / f"chip{chip}_drz.fits"
+                write_hst_image(path)
+                with fits.open(path, mode="update") as hdul:
+                    hdul[0].header["NDRIZIM"] = 1
+                    hdul[0].header["D001DATA"] = f"ibdz11agq_flt.fits[sci,{chip}]"
+                    hdul.append(fits.ImageHDU(data=np.ones((4, 4)), name="WHT"))
+            with redirect_stdout(StringIO()):
+                groups, ignored = discover_images(source)
+            self.assertEqual(len(next(iter(groups.values()))), 2)
+            self.assertEqual(ignored, [])
+
+    def test_incomplete_drizzle_provenance_is_not_used_to_remove_images(self):
+        header = fits.Header({"NDRIZIM": 2, "D001DATA": "ibdz11agq_flt.fits[sci,1]"})
+        self.assertIsNone(HST_Mosaic.drizzle_exposures(header))
+        header["D002DATA"] = "ibdz11agq_flc.fits[sci,2]"
+        self.assertEqual(
+            HST_Mosaic.drizzle_exposures(header),
+            frozenset({("ibdz11agq", 1), ("ibdz11agq", 2)}),
+        )
+        header["D002DATA"] = "unknown-input"
+        self.assertIsNone(HST_Mosaic.drizzle_exposures(header))
+
+    def test_end_to_end_mosaic_uses_unique_combined_weighted_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "source"
+            source.mkdir()
+
+            def create(name, exposure, value, weight=True, suffix="flt"):
+                path = source / name
+                write_hst_image(path)
+                with fits.open(path, mode="update") as hdul:
+                    hdul[0].header["NDRIZIM"] = 1
+                    hdul[0].header["D001DATA"] = f"{exposure}_{suffix}.fits[sci,1]"
+                    hdul[1].data[:] = value
+                    if weight:
+                        hdul.append(fits.ImageHDU(data=np.ones((4, 4)), name="WHT"))
+                return path
+
+            first = create("ibdz11020_drz.fits", "ibdz11agq", 2)
+            create("ibdz13020_drz.fits", "ibdz13agq", 6)
+            create("hst_alternate_drz.fits", "ibdz11agq", 50, suffix="flc")
+            create("no_weight_drz.fits", "ibdz15agq", 100, weight=False)
+            (source / "copy").mkdir()
+            shutil.copyfile(first, source / "copy" / first.name)
+            output = root / "output"
+            log = StringIO()
+            with patch(
+                "sys.argv",
+                ["mosaic", str(source), "--output", str(output), "--temp-dir", folder,
+                 "--compute-mode", "cpu"],
+            ), redirect_stdout(log):
+                HST_Mosaic.main()
+            mosaic = next(output.glob("*_mosaic.fits"))
+            with fits.open(mosaic) as hdul:
+                self.assertEqual(hdul[0].header["NCOMBINE"], 2)
+                self.assertAlmostEqual(float(np.nanmedian(hdul[0].data)), 4.0, places=3)
+            self.assertIn("sans carte WHT", log.getvalue())
+            self.assertIn("Copie identique", log.getvalue())
+            self.assertIn("Expositions déjà représentées", log.getvalue())
 
     def test_compressed_hst_science_and_weights_are_read_in_blocks(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -321,6 +492,8 @@ class HSTMosaicTests(unittest.TestCase):
             write_hst_image(source / "first_flt.fits", extensions=2)
             write_hst_image(source / "second_flt.fits")
             write_hst_image(source / "combined_drc.fits")
+            with fits.open(source / "combined_drc.fits", mode="append") as hdul:
+                hdul.append(fits.ImageHDU(data=np.ones((4, 4)), name="WHT"))
 
             with redirect_stdout(StringIO()):
                 groups, ignored = discover_images(source)
@@ -348,8 +521,9 @@ class HSTMosaicTests(unittest.TestCase):
 
     def test_page_launches_hst_script_with_custom_output(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
-        app = AppTest.from_file(str(page)).run()
-        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output, \
+             patch("core.siril.get_data_directory", return_value=source):
+            app = AppTest.from_file(str(page)).run()
             (Path(source) / "image_FLC.FITS.GZ").touch()
             app.text_input[0].set_value(source)
             app.text_input[1].set_value(output)

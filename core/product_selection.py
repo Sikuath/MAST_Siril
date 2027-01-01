@@ -1,8 +1,25 @@
 from shapely.errors import GEOSException
 
 from core.coverage import project_observations, suggest_mosaic_observations
+from core.dictionary import telescope_key
 from core.mast import get_obsid
 from telescope.JWST.download_JWST import is_exposure_i2d_product
+
+
+def deduplicate_hst_downloads(products):
+    unique = []
+    duplicates = []
+    seen = set()
+    for product in products:
+        uri = str(product.get("dataURI") or "").strip()
+        mission = telescope_key(product.get("_mission") or product.get("obs_collection"))
+        if mission == "HST" and uri:
+            if uri in seen:
+                duplicates.append(product)
+                continue
+            seen.add(uri)
+        unique.append(product)
+    return unique, duplicates
 
 
 def select_jwst_products(products, observations, reference_id, extension_ids=()):

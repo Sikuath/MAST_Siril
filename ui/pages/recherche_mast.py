@@ -53,7 +53,7 @@ from core.database import (
     get_cached_search_by_target,
 )
 
-from core.product_selection import select_jwst_products
+from core.product_selection import deduplicate_hst_downloads, select_jwst_products
 from core.siril import get_data_directory
 from telescope.JWST.download_JWST import exposure_identifiers
 
@@ -990,9 +990,21 @@ def render_download_controls(
                     + ", ".join(sorted(missing_observations))
                 )
 
+            selected_products, duplicates = deduplicate_hst_downloads(
+                [products[index] for index in selected_indices]
+            )
+            if duplicates:
+                message = (
+                    f"{len(duplicates)} produit(s) HST partagé(s) par plusieurs "
+                    "observations ne seront téléchargés qu'une seule fois."
+                )
+                st.warning(message)
+                log = st.session_state.get("workflow_log")
+                if log:
+                    log.write("TÉLÉCHARGEMENT", message, "WARNING")
             try:
                 job = start_download(
-                    [products[index] for index in selected_indices],
+                    selected_products,
                     root,
                     target,
                     parallel=parallel,
@@ -1431,8 +1443,30 @@ def render():
         revision = st.session_state.get("products_revision", 0)
         if revision:
             editor_key = f"{editor_key}_{revision}"
+        edits = st.session_state.get(editor_key, {}).get("edited_rows", {})
+        current_selection = [
+            index for index, row in enumerate(product_rows)
+            if edits.get(index, {}).get("Télécharger", row["Télécharger"])
+        ]
+        missing_for_display = set(missing_product_observations(
+            products, current_selection,
+            st.session_state.get("workflow_observation_ids", []),
+        ))
+        product_frame = pd.DataFrame(product_rows)
+        missing_rows = [
+            index for index, product in enumerate(products)
+            if str(product.get("_obsid") or "") in missing_for_display
+        ]
+        styled_products = product_frame.style.format(precision=2)
+        if missing_rows:
+            styled_products = styled_products.set_properties(
+                subset=(missing_rows, product_frame.columns.drop("Télécharger")),
+                **{"background-color": "#805900", "color": "#ffffff"},
+            )
+        if st.session_state.get("workflow_observation_ids"):
+            st.caption("En orange : produits d'observations non représentées dans la sélection.")
         edited = st.data_editor(
-            pd.DataFrame(product_rows),
+            styled_products,
             key=editor_key,
             width="stretch",
             hide_index=True,
@@ -1460,9 +1494,28 @@ def render():
         selected_indices = [
             index for index, value in enumerate(edited["Télécharger"].tolist()) if value
         ]
-        total_size = sum(product_size(products[index]) for index in selected_indices)
+        selected_products, duplicates = deduplicate_hst_downloads(
+            [products[index] for index in selected_indices]
+        )
+        if duplicates:
+            st.warning(
+                f"{len(duplicates)} produit(s) HST identique(s) sont cochés plusieurs fois ; "
+                "chaque produit partagé ne sera téléchargé qu'une fois."
+            )
+        if any(
+            telescope_key(product.get("_mission") or product.get("obs_collection")) == "HST"
+            and str(product.get("productFilename") or "").lower().removesuffix(".gz").endswith(
+                ("_drz.fits", "_drc.fits")
+            )
+            for product in selected_products
+        ):
+            st.caption(
+                "HST : la carte WHT est vérifiée après téléchargement ; "
+                "les fichiers DRZ/DRC sans WHT seront exclus de la mosaïque."
+            )
+        total_size = sum(product_size(product) for product in selected_products)
         unknown_size = sum(
-            product_size(products[index]) <= 0 for index in selected_indices
+            product_size(product) <= 0 for product in selected_products
         )
         size_note = f" ; {unknown_size} taille(s) inconnue(s)" if unknown_size else ""
         st.write(

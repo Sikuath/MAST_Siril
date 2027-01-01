@@ -16,6 +16,12 @@
 3. Vérifiez que les images couvrent bien la zone observée.
 4. Téléchargez les fichiers sélectionnés.
 
+Un produit partagé entre plusieurs observations n'est téléchargé qu'une fois.
+Pour l'assemblage, les fichiers `_drz` et `_drc` doivent contenir une carte
+`WHT` compatible ; ceux qui n'en ont pas sont signalés et ignorés. Les doublons
+et certaines images issues d'expositions déjà représentées sont également
+écartés. Consultez le terminal pour connaître les fichiers retenus ou ignorés.
+
 **Exemple de fichier :** `ibdz14040_drz.fits`
 
 - `ibdz14040` : nom racine du produit HST.

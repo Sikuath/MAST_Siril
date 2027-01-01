@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import filecmp
 import gzip
 import re
 import sys
@@ -26,6 +27,30 @@ from core.siril import get_mosaic_compute_mode, get_mosaic_temp_directory
 
 
 HST_SUFFIXES = ("_drc.fits", "_drz.fits", "_flc.fits", "_flt.fits")
+DRIZZLE_INPUT = re.compile(
+    r"(?:.*/)?([a-z0-9]{9})_(?:flt|flc)\.fits(?:\.gz)?\[sci,\s*([1-9]\d*)\]",
+    re.IGNORECASE,
+)
+
+
+def drizzle_exposures(header):
+    count = header.get("NDRIZIM")
+    if not isinstance(count, int) or count <= 0:
+        return None
+    inputs = {
+        int(match.group(1)): str(value).strip()
+        for key, value in header.items()
+        if (match := re.fullmatch(r"D(\d{3})DATA", key))
+    }
+    if set(inputs) != set(range(1, count + 1)):
+        return None
+    exposures = set()
+    for value in inputs.values():
+        match = DRIZZLE_INPUT.fullmatch(value)
+        if not match:
+            return None
+        exposures.add((match.group(1).lower(), int(match.group(2))))
+    return frozenset(exposures)
 
 
 def get_header_value(primary, science, keyword, default="UNKNOWN"):
@@ -100,6 +125,7 @@ def load_hst_images(filename, scratch=None):
                 )
             )
             primary = hdul[0].header
+            exposures = drizzle_exposures(primary)
             science_hdus = [hdu for hdu in hdul if hdu.name.upper() == "SCI"]
             if not science_hdus and hdul[0].shape:
                 science_hdus = [hdul[0]]
@@ -135,6 +161,9 @@ def load_hst_images(filename, scratch=None):
                     errors.append(f"Plusieurs extensions WHT pour SCI {version}")
                     continue
                 weight_hdu = None
+                if not weight_hdus and product_type in ("drz", "drc"):
+                    errors.append(f"SCI {version} sans carte WHT : image DRZ/DRC exclue")
+                    continue
                 if weight_hdus:
                     weight_hdu = weight_hdus[0]
                     if weight_hdu.shape != shape:
@@ -180,8 +209,12 @@ def load_hst_images(filename, scratch=None):
                         "wcs": wcs,
                         "metadata": metadata,
                         "filename": filename,
+                        "exposures": exposures,
                     }
                 )
+            if errors:
+                for image in images:
+                    image["exposures"] = None
             return images, errors
     except MosaicScratchError:
         raise
@@ -200,12 +233,31 @@ def discover_images(folder, scratch=None):
 
     groups = defaultdict(list)
     ignored = []
+    seen_by_size = defaultdict(list)
     for index, filename in enumerate(files, 1):
         print(f"[{index}/{len(files)}] {filename.name}", end=" ", flush=True)
+        try:
+            size = filename.stat().st_size
+            duplicate = next(
+                (other for other in seen_by_size[size] if filecmp.cmp(filename, other, shallow=False)),
+                None,
+            )
+        except OSError as exc:
+            ignored.append((filename, f"Comparaison des fichiers impossible : {exc}"))
+            print(f"-> IGNORÉ : comparaison impossible : {exc}", flush=True)
+            print(f"MOSAIC_PROGRESS:SCAN:{index}:{len(files)}", flush=True)
+            continue
+        if duplicate is not None:
+            reason = f"Copie identique de {duplicate}"
+            ignored.append((filename, reason))
+            print(f"-> IGNORÉ : {reason}", flush=True)
+            print(f"MOSAIC_PROGRESS:SCAN:{index}:{len(files)}", flush=True)
+            continue
         images, errors = load_hst_images(filename, scratch)
         if not images:
             print("-> IGNORÉ", flush=True)
         else:
+            seen_by_size[size].append(filename)
             for image in images:
                 metadata = image["metadata"]
                 key = (
@@ -236,6 +288,50 @@ def discover_images(folder, scratch=None):
                     )
         ignored.extend((filename, error) for error in errors)
         print(f"MOSAIC_PROGRESS:SCAN:{index}:{len(files)}", flush=True)
+    for key, images in groups.items():
+        if key[0] not in ("drz", "drc"):
+            continue
+        by_file = defaultdict(list)
+        for image in images:
+            by_file[image["filename"]].append(image)
+        candidates = []
+        for filename, file_images in by_file.items():
+            exposures = file_images[0]["exposures"]
+            if (
+                exposures is None or len(file_images) != 1
+                or any(value == "UNKNOWN" for value in key[1:])
+            ):
+                print(
+                    f"AVERTISSEMENT : expositions de {filename} non comparées "
+                    "(métadonnées insuffisantes ou plusieurs images SCI).",
+                    flush=True,
+                )
+                continue
+            candidates.append((filename, exposures))
+        candidates.sort(
+            key=lambda item: (-len(item[1]), item[0].name.lower().startswith("hst_"), str(item[0]))
+        )
+        retained = []
+        excluded = set()
+        for filename, exposures in candidates:
+            covered_by = next(
+                (other for other, known in retained if exposures <= known), None
+            )
+            if covered_by is not None:
+                reason = f"Expositions déjà représentées par {covered_by}"
+                ignored.append((filename, reason))
+                excluded.add(filename)
+                print(f"AVERTISSEMENT : {filename} ignoré : {reason}.", flush=True)
+            else:
+                for other, known in retained:
+                    if exposures & known:
+                        print(
+                            f"AVERTISSEMENT : {filename} et {other} partagent des "
+                            "expositions mais contiennent aussi des expositions distinctes.",
+                            flush=True,
+                        )
+                retained.append((filename, exposures))
+        groups[key] = [image for image in images if image["filename"] not in excluded]
     return groups, ignored
 
 
@@ -463,7 +559,9 @@ def main():
         print("----------------")
         for filename, reason in ignored:
             print(f"{filename}\n  Raison : {reason}")
-    if failed:
+    if failed or not groups:
+        if not groups:
+            print("ERREUR : aucune image HST exploitable pour créer une mosaïque.")
         sys.exit(1)
 
 

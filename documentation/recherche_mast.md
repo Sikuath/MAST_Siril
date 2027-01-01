@@ -84,8 +84,16 @@ présélectionnées même lorsqu'une extension ne touche que la précédente.
 Vérifiez les avertissements et les cases du tableau : une observation peut
 ne fournir aucun produit compatible ou ne pas être présélectionnée.
 Les observations sans produit sélectionné sont signalées avant téléchargement.
+Dans le tableau des produits, leurs lignes sont surlignées en orange lorsque
+des produits sont disponibles. Le surlignage disparaît dès qu'un produit
+représente l'observation, y compris lorsqu'il est partagé entre observations.
 Si la sélection ou la référence change pendant le chargement, rechargez les
 produits pour la sélection actuelle.
+
+Si plusieurs observations HST proposent le même produit MAST, il n'est
+téléchargé qu'une fois. La présence d'une carte `WHT` ne peut être vérifiée
+qu'après téléchargement : les `_drz` et `_drc` qui n'en ont pas sont exclus
+de la mosaïque et signalés dans son terminal.
 
 Une observation peut correspondre à plusieurs fichiers : leur nombre ne
 correspond donc pas nécessairement au nombre d'observations cochées. Après la

@@ -60,8 +60,20 @@ Cette opération ne mesure ni le niveau absolu ni les gradients et peut modifier
 le signal diffus : contrôlez les résultats scientifiquement.
 
 Le traitement HST ne corrige ni l’alignement ni le fond. Les cartes `WHT`
-disponibles servent à masquer les pixels invalides ; sans carte de poids, les
-valeurs nulles restent valides et un avertissement est affiché.
+servent à masquer les pixels invalides. Les images `_drz` et `_drc` sans carte
+`WHT` compatible sont exclues et signalées ; les fichiers `_flt` et `_flc`
+restent utilisables sans `WHT`. Les pixels scientifiques à zéro ne sont pas
+automatiquement masqués.
+
+Les fichiers HST identiques sont ignorés même s'ils figurent dans plusieurs
+dossiers. Pour des images `_drz` ou `_drc` du même groupe, lorsque les en-têtes
+identifient complètement les expositions et détecteurs d'entrée, une image
+dont les entrées sont toutes représentées par une autre est écartée au profit
+de l'image combinée. Si les entrées ne sont pas identifiables ou se recoupent
+partiellement, les images sont conservées et un avertissement est affiché.
+Consultez la liste des fichiers ignorés dans le terminal et vérifiez la
+couverture réelle : les expositions identiques ne garantissent pas des
+empreintes ou des pixels valides identiques.
 
 Roman accepte les FITS `_cal.fits` et `_coadd.fits` produits par le
 convertisseur de l’application. Les images en `DN/s` sont converties en

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from core.diagnostics import DiagnosticLog, WorkflowLog
-from core.product_selection import select_jwst_products
+from core.product_selection import deduplicate_hst_downloads, select_jwst_products
 from telescope.JWST.download_JWST import exposure_identifiers
 from tests.test_coverage import observation
 
@@ -118,6 +118,43 @@ def product_job_retry_test_app():
 
 
 class ProductSelectionTests(unittest.TestCase):
+    def test_hst_downloads_deduplicate_only_known_identical_uris(self):
+        first = product("1", _mission="HST", dataURI="mast:HST/product/image.fits")
+        repeated = product("2", _mission="HST", dataURI="mast:HST/product/image.fits")
+        other = product("3", _mission="HST", dataURI="mast:HST/product/other.fits")
+        no_uri = product("4", _mission="HST", dataURI=None)
+        jwst = product("5", _mission="JWST", dataURI="mast:HST/product/image.fits")
+        unique, duplicates = deduplicate_hst_downloads([first, repeated, other, no_uri, jwst])
+        self.assertEqual(unique, [first, other, no_uri, jwst])
+        self.assertEqual(duplicates, [repeated])
+
+    def test_page_downloads_shared_hst_product_only_once(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        shared_uri = "mast:HST/product/ibdz11020_drz.fits"
+        app.session_state["products"] = [
+            product("1", "ibdz11020_drz.fits", _mission="HST", dataURI=shared_uri, _auto_selected=True),
+            product("2", "ibdz11020_drz.fits", _mission="HST", dataURI=shared_uri, _auto_selected=True),
+        ]
+        app.session_state["workflow_observation_ids"] = ["1", "2"]
+        job = SimpleNamespace(
+            workflow_log=None,
+            root=Path("/tmp"),
+            snapshot=lambda: {
+                "status": "completed", "progress": 1.0, "downloaded": 1,
+                "skipped": 0, "errors": [],
+            },
+        )
+        with patch("ui.download_resume.start_download", return_value=job) as start:
+            app.run()
+            self.assertTrue(any("ne sera téléchargé qu'une fois" in item.value for item in app.warning))
+            self.assertTrue(any("1.00 Go connus" in item.value for item in app.markdown))
+            self.assertTrue(any("sans WHT seront exclus" in item.value for item in app.caption))
+            next(button for button in app.button if "Télécharger la sélection" in button.label).click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(start.call_args.args[0]), 1)
+        self.assertEqual(start.call_args.args[0][0]["dataURI"], shared_uri)
+
     def setUp(self):
         self.observations = [
             observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1"),
@@ -451,6 +488,52 @@ class ProductSelectionTests(unittest.TestCase):
         }
         app.run()
         self.assertFalse(any("Aucun produit sélectionné" in item.value for item in app.warning))
+
+    def test_missing_observation_product_rows_are_highlighted_until_selected(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["products"] = [
+            product("1", _auto_selected=True),
+            product("2", "jw_2a_i2d.fits", _auto_selected=False),
+            product("2", "jw_2b_i2d.fits", _auto_selected=False),
+            product("3", _auto_selected=False),
+        ]
+        app.session_state["workflow_observation_ids"] = ["1", "2", "3", "4"]
+        app.run()
+
+        def styles():
+            return next(
+                frame.proto.arrow_data.styler.styles
+                for frame in app.dataframe if "Nom" in frame.value.columns
+            )
+
+        self.assertFalse(app.exception)
+        self.assertIn("background-color: #805900", styles())
+        self.assertIn("row1_col2", styles())
+        self.assertIn("row2_col2", styles())
+        self.assertNotIn("row1_col0", styles())
+        self.assertNotIn("row0_col2", styles())
+        self.assertNotIn("row3_col2", styles())
+        warning = next(item.value for item in app.warning if "Aucun produit sélectionné" in item.value)
+        self.assertIn("2", warning)
+        self.assertIn("4", warning)
+        self.assertNotIn("3", warning)
+
+        app.session_state["product_editor_default"] = {
+            "edited_rows": {1: {"Télécharger": True}}, "added_rows": [], "deleted_rows": [],
+        }
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertNotIn("background-color: #805900", styles())
+        self.assertTrue(any("4" in item.value for item in app.warning))
+        self.assertTrue(any("2 produit(s) sélectionné(s)" in item.value for item in app.markdown))
+
+        app.session_state["product_editor_default"] = {
+            "edited_rows": {}, "added_rows": [], "deleted_rows": [],
+        }
+        app.run()
+        self.assertIn("row1_col2", styles())
+        self.assertIn("row2_col2", styles())
 
     def test_page_loads_roman_asdf_and_explains_processing_limit(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
