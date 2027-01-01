@@ -180,6 +180,11 @@ def render():
                         layers, header, units, reference = align_mosaics(selected, CHANNELS)
                     step = max(1, (max(layers[0].shape) + 1023) // 1024)
                     valid = common_mask(layers)
+                    available = np.isfinite(layers[0])
+                    for layer in layers[1:]:
+                        available |= np.isfinite(layer)
+                    common_pixels = int(np.count_nonzero(valid))
+                    available_pixels = int(np.count_nonzero(available))
                     row, col = divmod(int(np.argmax(valid)), valid.shape[1])
                     preview_layers = [layer[row % step::step, col % step::step] for layer in layers]
                     white_level = preview_white_level(
@@ -195,6 +200,12 @@ def render():
                     "reference": reference,
                     "preview_layers": preview_layers,
                     "white_level": white_level,
+                    "common_pixels": common_pixels,
+                    "available_pixels": available_pixels,
+                    "missing_footprints": [
+                        path.name for path in selected
+                        if not path.with_name(f"{path.stem}_footprint.fits").is_file()
+                    ],
                 }
             except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Impossible d'aligner les couches : {exc}")
@@ -207,10 +218,32 @@ def render():
     if aligned.get("compute_mode") != compute_mode:
         st.info("Le mode de calcul a changé : alignez à nouveau les couches.")
         return
+    if "common_pixels" not in aligned:
+        st.info("La vérification de couverture a changé : alignez à nouveau les couches.")
+        return
     st.caption(
         f"Grille de référence : bande {aligned['reference'].lower()} — "
         f"{aligned['paths'][CHANNELS.index(aligned['reference'])].name}"
     )
+    if aligned["missing_footprints"]:
+        st.warning(
+            "Masque de couverture absent pour : "
+            + ", ".join(dict.fromkeys(aligned["missing_footprints"]))
+            + ". Les pixels vides ne peuvent pas tous être identifiés."
+        )
+    common_pixels = aligned["common_pixels"]
+    available_pixels = aligned["available_pixels"]
+    if common_pixels < available_pixels:
+        st.warning(
+            f"Sur la grille d'alignement, {common_pixels / available_pixels * 100:.2f} % "
+            "des pixels couverts sont communs aux trois bandes. Les zones sans "
+            "données dans une bande restent absentes de la recomposition."
+        )
+    else:
+        st.caption(
+            "Sur la grille d'alignement, tous les pixels détectés sont communs "
+            "aux trois bandes."
+        )
     if not all(aligned["units"]) or len(set(aligned["units"])) > 1:
         st.warning(
             "Les unités FITS sont absentes ou différentes selon les couches. "

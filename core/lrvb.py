@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from astropy.wcs.utils import pixel_to_skycoord, proj_plane_pixel_scales
+from astropy.wcs.utils import pixel_to_pixel, pixel_to_skycoord, proj_plane_pixel_scales
 from reproject import reproject_interp
 
 
@@ -18,6 +18,7 @@ def common_mask(layers):
 
 
 def load_mosaic(path):
+    path = Path(path)
     with fits.open(path, memmap=False) as hdul:
         image = hdul[0]
         if image.data is None and len(hdul) > 1 and isinstance(hdul[1], fits.CompImageHDU):
@@ -29,6 +30,27 @@ def load_mosaic(path):
     wcs = WCS(header).celestial
     if not wcs.has_celestial or wcs.pixel_n_dim != 2:
         raise ValueError(f"WCS céleste 2D absent : {path}")
+    footprint_path = path.with_name(f"{path.stem}_footprint.fits")
+    if footprint_path.exists():
+        with fits.open(footprint_path, memmap=True) as hdul:
+            footprint = hdul[0]
+            if footprint.data is None and len(hdul) > 1 and isinstance(hdul[1], fits.CompImageHDU):
+                footprint = hdul[1]
+            if footprint.data is None or footprint.data.shape != data.shape:
+                raise ValueError(f"Masque de couverture incompatible : {footprint_path}")
+            footprint_wcs = WCS(footprint.header).celestial
+            if not footprint_wcs.has_celestial or footprint_wcs.pixel_n_dim != 2:
+                raise ValueError(f"WCS du masque de couverture absent : {footprint_path}")
+            height, width = data.shape
+            x = np.array([0, width - 1, 0, width - 1, (width - 1) / 2])
+            y = np.array([0, 0, height - 1, height - 1, (height - 1) / 2])
+            fx, fy = pixel_to_pixel(wcs, footprint_wcs, x, y)
+            if not np.allclose(fx, x, rtol=0, atol=1e-4) or not np.allclose(
+                fy, y, rtol=0, atol=1e-4
+            ):
+                raise ValueError(f"WCS du masque de couverture incompatible : {footprint_path}")
+            weights = footprint.data
+            data[~np.isfinite(weights) | (weights <= 0)] = np.nan
     if not np.isfinite(data).any():
         raise ValueError(f"Aucun pixel valide : {path}")
     return data, wcs, header

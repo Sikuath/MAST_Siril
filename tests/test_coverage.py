@@ -167,6 +167,93 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "référence indisponible"):
             calculate_coverage(observations, "3")
 
+    def test_reference_can_be_complete_while_mosaic_is_incomplete(self):
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("3", "F090W", "POLYGON 0.5 0 2 0 2 1 0.5 1"),
+        ]
+        _, filters, _, _ = calculate_coverage(observations, "1")
+        group = filters[coverage_group(observations[1])]
+        self.assertAlmostEqual(group["percentage"], 100, places=2)
+        self.assertAlmostEqual(group["mosaic_percentage"], 50, delta=0.1)
+        self.assertFalse(group["mosaic_unknown"])
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = observations
+        app.session_state["selected_observation_ids"] = ["1", "2", "3"]
+        app.run()
+        self.assertFalse(app.exception)
+        table = next(frame.value for frame in app.dataframe if "État mosaïque" in frame.value.columns)
+        row = table[table["Groupe"] == coverage_group(observations[1])].iloc[0]
+        self.assertEqual(row["État"], "Référence complète (estimée)")
+        self.assertEqual(row["État mosaïque"], "Incomplète")
+        self.assertTrue(any("mosaïque est incomplète" in item.value for item in app.warning))
+
+    def test_coverage_chart_checkboxes_only_change_visible_groups(self):
+        from ui.coverage import coverage_chart
+
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F200W", "POLYGON 0 0 2 0 2 1 0 1"),
+            observation("3", "F444W", "POLYGON 0 0 3 0 3 1 0 1"),
+        ]
+        names = [coverage_group(item) for item in observations]
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["observations"] = observations
+        app.session_state["selected_observation_ids"] = ["1", "2", "3"]
+        charts = []
+
+        def capture_chart(*args, **kwargs):
+            chart = coverage_chart(*args, **kwargs)
+            charts.append(chart)
+            return chart
+
+        def assert_visible(expected):
+            base = charts[-1].layer[2]
+            self.assertEqual({record["filtre"] for record in base.data.values}, set(expected))
+            encoding = base.encoding.to_dict()
+            self.assertEqual(encoding["color"]["scale"]["domain"], names)
+            self.assertEqual(encoding["color"]["legend"]["values"], expected)
+            self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3"])
+            self.assertFalse(app.exception)
+
+        with patch("ui.coverage.coverage_chart", side_effect=capture_chart):
+            app.run()
+            assert_visible(names)
+            bounds = charts[-1].layer[2].encoding.to_dict()["x"]["scale"]["domain"]
+            table = next(frame.value for frame in app.dataframe if "État mosaïque" in frame.value.columns)
+            for index in (2, 1, 0):
+                next(box for box in app.checkbox if box.label == names[index]).uncheck().run()
+                assert_visible(names[:index])
+                self.assertEqual(
+                    charts[-1].layer[2].encoding.to_dict()["x"]["scale"]["domain"], bounds
+                )
+                current = next(frame.value for frame in app.dataframe if "État mosaïque" in frame.value.columns)
+                self.assertTrue(table.equals(current))
+            next(box for box in app.checkbox if box.label == names[1]).check().run()
+            assert_visible([names[1]])
+
+    def test_missing_footprints_make_full_mosaic_coverage_indeterminate(self):
+        observations = [
+            observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("2", "F200W", "POLYGON 0 0 1 0 1 1 0 1"),
+            observation("3", "F200W", ""),
+        ]
+        _, filters, _, _ = calculate_coverage(observations, "1")
+        self.assertTrue(filters[coverage_group(observations[0])]["mosaic_unknown"])
+        self.assertTrue(filters[coverage_group(observations[1])]["mosaic_unknown"])
+
+    def test_mosaic_extent_is_separate_for_different_instruments(self):
+        first = observation("1", "F090W", "POLYGON 0 0 1 0 1 1 0 1")
+        second = observation("2", "F200W", "POLYGON 0 0 2 0 2 1 0 1")
+        second["instrument_name"] = "NIRISS"
+        _, filters, _, _ = calculate_coverage([first, second], "1")
+        self.assertAlmostEqual(filters[coverage_group(first)]["mosaic_percentage"], 100)
+        self.assertAlmostEqual(filters[coverage_group(second)]["mosaic_percentage"], 100)
+
     def test_same_filter_from_different_instruments_is_not_merged(self):
         first = observation("1", "F090W", "POLYGON 0 0 2 0 2 1 0 1")
         second = observation("2", "F090W", "POLYGON 0 0 1 0 1 1 0 1")

@@ -13,6 +13,7 @@ import psutil
 from streamlit.testing.v1 import AppTest
 
 from core.gpu_monitor import GPUUtilizationError
+from core.diagnostics import WorkflowLog
 
 
 class MosaicPageTests(unittest.TestCase):
@@ -23,6 +24,32 @@ class MosaicPageTests(unittest.TestCase):
         mock = patch("core.siril.get_mosaic_temp_directory", return_value=self.temp_directory)
         mock.start()
         self.addCleanup(mock.stop)
+        data_directory = patch("core.siril.get_data_directory", return_value=temporary.name)
+        data_directory.start()
+        self.addCleanup(data_directory.stop)
+
+    def test_selects_existing_workflow_log_after_restart(self):
+        data_directory = str(Path(self.temp_directory).parent)
+        log = WorkflowLog.create(data_directory)
+        log.write("MAST", "Recherche précédente")
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        app = AppTest.from_file(str(page)).run()
+        next(widget for widget in app.selectbox if widget.label.startswith("Journal")).select(
+            log.path.name
+        ).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["workflow_log"].path, log.path)
+        self.assertTrue(any(str(log.path) in item.value for item in app.caption))
+
+    def test_journal_write_failure_is_visible(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
+        log = WorkflowLog(Path(self.temp_directory).parent)
+        log.write("MAST", "échec")
+        app = AppTest.from_file(str(page))
+        app.session_state["workflow_log"] = log
+        app.run()
+        self.assertTrue(any("Impossible d'écrire le journal" in item.value for item in app.error))
+        self.assertFalse(app.exception)
 
     def test_script_prints_final_report_without_creating_report_file(self):
         script = (
@@ -74,6 +101,9 @@ class MosaicPageTests(unittest.TestCase):
         page = Path(__file__).resolve().parents[1] / "ui/pages/mosaiques.py"
         app = AppTest.from_file(str(page)).run()
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            log = WorkflowLog.create(source)
+            log.write("ALADIN", "Recherche M16")
+            app.session_state["workflow_log"] = log
             nested = Path(source) / "nested"
             nested.mkdir()
             (nested / "image_I2D.FITS").touch()
@@ -86,6 +116,7 @@ class MosaicPageTests(unittest.TestCase):
                     "pid": os.getpid(),
                     "stdout": StringIO(
                         "Recherche des images JWST...\n"
+                        "AVERTISSEMENT : image.fits sans carte WHT\n"
                         + "".join(f"Ligne {index}\n" for index in range(65))
                         + "MOSAIC_PROGRESS:SCAN:1:1\n"
                         "MOSAIC_PROGRESS:CREATE:1:1\n"
@@ -132,6 +163,12 @@ class MosaicPageTests(unittest.TestCase):
             self.assertIn("Ligne 64", terminal)
             self.assertEqual(app.progress[0].value, 100)
             self.assertFalse(app.exception)
+            journal = log.path.read_text(encoding="utf-8")
+            self.assertIn("[ALADIN] [INFO] Recherche M16", journal)
+            self.assertIn("AVERTISSEMENT : image.fits sans carte WHT", journal)
+            self.assertIn("Progression SCAN : 1/1", journal)
+            self.assertIn("Mosaïque créée : test.fits", journal)
+            self.assertIn("code de sortie 0", journal)
 
     def test_detects_and_launches_roman_mosaic_script(self):
         from astropy.io import fits
@@ -539,6 +576,9 @@ class MosaicPageTests(unittest.TestCase):
             self.assertTrue(any("a échoué" in item.value for item in app.error))
             self.assertFalse(app.success)
             self.assertFalse(app.exception)
+            journal = app.session_state["workflow_log"].path.read_text(encoding="utf-8")
+            self.assertIn("Échec du traitement", journal)
+            self.assertIn("code de sortie 1", journal)
 
 
 if __name__ == "__main__":

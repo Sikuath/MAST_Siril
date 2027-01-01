@@ -1,4 +1,6 @@
 import json
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +11,34 @@ from core.mast import resolve_target_or_coordinates
 
 
 class RechercheAladinTests(unittest.TestCase):
+    def test_aladin_creates_a_workflow_log_and_records_the_selected_view(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder, patch(
+            "core.siril.get_data_directory", return_value=folder
+        ), patch("core.database.get_cached_search_observations", return_value=[]):
+            app = AppTest.from_file(str(root / "app.py")).run()
+            app.text_input[0].set_value("123.5, -12")
+            app.button[0].click().run()
+            log = app.session_state["workflow_log"]
+            app.session_state["aladin_view_1"] = {
+                "ra": 123.6, "dec": -11.9, "radius": 0.0912344
+            }
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state["workflow_log"].path, log.path)
+            app.button(key="FormSubmitter:search_form-🔍 Rechercher dans MAST").click().run()
+            job = app.session_state["mast_search_job"]
+            deadline = time.monotonic() + 5
+            while job["status"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual(app.session_state["workflow_log"].path, log.path)
+            text = log.path.read_text(encoding="utf-8")
+            self.assertIn("Recherche de la cible : 123.5, -12", text)
+            self.assertIn("Zone transmise à MAST", text)
+            self.assertIn("[MAST] [INFO] Démarrage de la recherche", text)
+            self.assertEqual(log.path.parent, Path(folder) / "logs")
+
     def test_target_resolution_accepts_coordinates_and_rejects_invalid_values(self):
         self.assertEqual(
             resolve_target_or_coordinates(" 359.9, -80 "), (359.9, -80.0, "359.9, -80")

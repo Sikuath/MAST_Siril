@@ -37,6 +37,33 @@ def make_object_header(object_name="M16", telescope="HST"):
 
 
 class PaletteTests(unittest.TestCase):
+    def test_page_warns_when_footprints_reveal_missing_band_coverage(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/palettes_jwst.py"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"HOME": folder}):
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({"data_directory": folder}), encoding="utf-8")
+            paths = [root / f"{index}_mosaic.fits" for index in range(3)]
+            for index, path in enumerate(paths):
+                header = make_object_header()
+                fits.writeto(path, np.ones((5, 5), np.float32), header)
+                weights = np.ones((5, 5), np.float32)
+                if index == 1:
+                    weights[2, 2] = 0
+                fits.writeto(path.with_name(f"{path.stem}_footprint.fits"), weights, header)
+            with patch("core.siril.CONFIG_PATH", config):
+                app = AppTest.from_file(str(page)).run()
+                for selectbox, path in zip(app.selectbox, paths):
+                    selectbox.select(path)
+                app.button[0].click().run()
+                self.assertFalse(app.exception)
+                self.assertTrue(any("96.00 %" in item.value for item in app.warning))
+                self.assertFalse(any("Masque de couverture absent" in item.value for item in app.warning))
+                aligned = app.session_state["palette_aligned"]
+                self.assertEqual(aligned["common_pixels"], 24)
+                self.assertEqual(aligned["available_pixels"], 25)
+                self.assertTrue(np.isnan(aligned["layers"][1][2, 2]))
+
     def gpu_helpers(self):
         try:
             reprojector = OpenCLReprojector()

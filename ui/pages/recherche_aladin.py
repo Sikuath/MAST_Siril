@@ -4,7 +4,9 @@ from pathlib import Path
 import streamlit as st
 
 from core.mast import resolve_target_or_coordinates
+from core.siril import get_data_directory
 from ui.aladin_viewer import declare_aladin_viewer
+from ui.workflow_log import show_workflow_log, start_workflow_log
 
 
 aladin_viewer = declare_aladin_viewer()
@@ -30,6 +32,7 @@ def render():
     logo_column.image(Path(__file__).resolve().parents[2] / "assets" / "Icone.png", width=50)
     title_column.title("Recherche Aladin")
     st.caption("Explorez le ciel avec Aladin Lite avant votre recherche MAST.")
+    show_workflow_log()
 
     with st.form("aladin_search_form"):
         target = st.text_input(
@@ -43,11 +46,20 @@ def render():
     if submitted:
         st.session_state.pop("aladin_target", None)
         try:
+            log = start_workflow_log(get_data_directory())
+        except (OSError, RuntimeError) as exc:
+            st.error(f"Impossible de créer le journal de diagnostic : {exc}")
+            return
+        show_workflow_log()
+        log.write("ALADIN", f"Recherche de la cible : {target}")
+        try:
             with st.spinner("Recherche de la cible…"):
                 ra, dec, canonical = resolve_target_or_coordinates(target)
         except (ValueError, RuntimeError) as exc:
+            log.write("ALADIN", f"Résolution impossible : {exc}", "ERROR")
             st.error(f"Impossible de trouver la cible : {exc}")
         else:
+            log.write("ALADIN", f"Cible résolue : {canonical}, RA={ra}, DEC={dec}")
             st.session_state["aladin_target"] = {
                 "ra": ra, "dec": dec, "canonical": canonical,
             }
@@ -73,6 +85,9 @@ def render():
     )
     if view is not None:
         if not valid_view(view):
+            log = st.session_state.get("workflow_log")
+            if log:
+                log.write("ALADIN", f"Vue invalide : {view}", "ERROR")
             st.error("La position ou le rayon transmis par Aladin est invalide.")
             return
         ra = round(view["ra"], 8) % 360
@@ -80,6 +95,9 @@ def render():
             "target": f"{ra:.8f}, {view['dec']:.8f}",
             "radius": round(view["radius"], 6),
         }
+        log = st.session_state.get("workflow_log")
+        if log:
+            log.write("ALADIN", f"Zone transmise à MAST : {st.session_state['aladin_to_mast']}")
         st.switch_page("ui/pages/recherche_mast.py")
 
 

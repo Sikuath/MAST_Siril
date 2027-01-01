@@ -58,14 +58,7 @@ def filter_name(observation):
 
 
 def coverage_group(observation):
-    fields = ("obs_collection", "instrument_name", "target_name")
-    values = []
-    for field in fields:
-        value = str(observation.get(field) or "").strip().upper()
-        if not value:
-            value = f"{field} inconnu (observation {get_obsid(observation)})"
-        values.append(value)
-    return " · ".join((filter_name(observation), *values))
+    return " · ".join((filter_name(observation), *coverage_context(observation)))
 
 def coverage_context(observation):
     """Identifie le contexte commun indépendamment du filtre."""
@@ -150,26 +143,49 @@ def calculate_coverage(observations, reference_id):
     reference, projected, errors = project_observations(observations, reference_id)
     groups = defaultdict(list)
     unknown = defaultdict(list)
+    contexts = {}
+    context_groups = defaultdict(set)
+    context_unknown = defaultdict(list)
     for observation in observations:
         obsid = str(get_obsid(observation))
         name = coverage_group(observation)
+        context = coverage_context(observation)
+        contexts[name] = context
+        context_groups[context].add(name)
         if obsid in projected:
             groups[name].append(projected[obsid])
         if obsid in errors:
             unknown[name].append(obsid)
+            context_unknown[context].append(obsid)
 
     filters = {}
     common = reference
+    geometries = {
+        name: unary_union(items) for name, items in groups.items()
+    }
+    mosaic_areas = {
+        context: unary_union([
+            geometries[name] for name in names if name in geometries
+        ])
+        for context, names in context_groups.items()
+    }
     for name in sorted(set(groups) | set(unknown)):
-        geometry = unary_union(groups[name]) if groups[name] else None
+        geometry = geometries.get(name)
+        mosaic_area = mosaic_areas[contexts[name]]
         percentage = (
             min(100.0, geometry.intersection(reference).area / reference.area * 100)
             if geometry is not None else None
+        )
+        mosaic_percentage = (
+            min(100.0, geometry.area / mosaic_area.area * 100)
+            if geometry is not None and mosaic_area.area > 0 else None
         )
         filters[name] = {
             "geometry": geometry,
             "percentage": percentage,
             "unknown": unknown[name],
+            "mosaic_percentage": mosaic_percentage,
+            "mosaic_unknown": context_unknown[contexts[name]],
         }
         if common is not None:
             common = common.intersection(geometry) if geometry is not None else None

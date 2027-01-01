@@ -6,6 +6,18 @@ les empreintes, de choisir leurs produits scientifiques et de les télécharger.
 Vous pouvez y accéder après avoir défini une zone lors de l'étape précédente
 , ou l’ouvrir directement.
 
+Un journal horodaté est créé par recherche dans le sous-dossier `logs` du
+dossier de données configuré. Il contient les étapes Aladin et MAST, les
+observations et couvertures sélectionnées, les téléchargements et les messages
+de création des mosaïques. Son chemin est affiché dans l'application. La reprise
+d'un téléchargement conserve le même journal ; après redémarrage, la page
+Mosaïques permet aussi de sélectionner un journal existant. Si la mosaïque est
+lancée seule, un nouveau journal est créé.
+
+Ce fichier peut contenir des noms de cibles, des noms de fichiers et des chemins
+locaux : vérifiez son contenu avant de le partager. Il facilite le diagnostic
+mais ne permet pas à lui seul de déterminer la cause de tous les défauts.
+
 ## Lancer une recherche
 
 1. Saisissez le nom d’une cible (par exemple `M16`) ou ses coordonnées en
@@ -40,6 +52,17 @@ réservées à un usage non commercial ; voir la licence
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) et les
 [titulaires des droits](https://archive.stsci.edu/publishing/data-use).
 
+Les cases des groupes au-dessus de la carte permettent d'afficher un, plusieurs
+ou aucun contour de filtre. Elles ne modifient ni les observations cochées, ni
+les calculs du tableau, ni la zone commune jaune.
+
+Le tableau distingue la couverture de l'observation de référence et celle de
+l'union des empreintes de la mosaïque, pour une même mission, un même
+instrument et une même cible. Une référence couverte à 100 % ne signifie pas
+que toutes les extensions sont couvertes dans chaque filtre. Ces estimations
+reposent sur les empreintes des observations : elles ne garantissent pas la
+couverture réelle des produits téléchargés ni des pixels exploitables.
+
 Un clic sur une case de la grille peut ajouter les trois candidates compatibles
 les plus proches, si leurs empreintes touchent la case et se recouvrent d’au
 moins 90 % dans les deux sens. Le panneau **Observations candidates** permet
@@ -60,6 +83,7 @@ Pour JWST, les expositions admissibles des extensions successives sont
 présélectionnées même lorsqu'une extension ne touche que la précédente.
 Vérifiez les avertissements et les cases du tableau : une observation peut
 ne fournir aucun produit compatible ou ne pas être présélectionnée.
+Les observations sans produit sélectionné sont signalées avant téléchargement.
 Si la sélection ou la référence change pendant le chargement, rechargez les
 produits pour la sélection actuelle.
 
@@ -73,5 +97,9 @@ Les caches créés avant cette vérification seront rechargés une première foi
 Le terminal présente un bilan par observation et indique les résultats issus
 de SQLite, ceux récupérés auprès de MAST et les éventuels échecs.
 Se référer à la documentation télescope pour cette partie
+
+Si l’application s’ouvre alors qu’un téléchargement a été mis en pause ou
+interrompu, elle propose de le reprendre ou de l’abandonner. La reprise conserve
+les fichiers terminés et continue les fichiers partiels.
 
  La suite du flux est décrite dans [Mosaïques](https://github.com/Sikuath/MAST_Siril/blob/main/documentation/mosaique.md).

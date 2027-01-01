@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import time
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from core.downloads import DownloadJob, load_pending_download
+from core.diagnostics import DiagnosticLog, WorkflowLog
 from core.mast import DownloadCancellation, DownloadCancelled, download_product
 
 
@@ -32,6 +34,99 @@ def response(data):
 
 
 class DownloadCancellationTests(unittest.TestCase):
+    def test_workflow_log_survives_pause_and_records_resumed_download(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = WorkflowLog.create(folder)
+            DiagnosticLog(workflow_log=log, stage="MAST").info("Recherche M16")
+            state_file = Path(folder) / "pending.json"
+            job = DownloadJob(
+                [product("image.fits")], folder, "M16", state_file, workflow_log=log
+            )
+            job.pause()
+            job.run()
+            pending = load_pending_download(state_file)
+            self.assertEqual(pending["workflow_log"], str(log.path))
+            resumed_log = WorkflowLog(pending["workflow_log"])
+            resumed = DownloadJob(
+                pending["products"], pending["root"], pending["target"],
+                state_file, workflow_log=resumed_log,
+            )
+            with patch("core.mast.urllib.request.urlopen", return_value=response(FITS_DATA)):
+                resumed.run()
+            text = log.path.read_text(encoding="utf-8")
+            self.assertIn("[MAST] [INFO] Recherche M16", text)
+            self.assertIn("état=paused", text)
+            self.assertIn("état=completed", text)
+            self.assertIn("image.fits", text)
+            self.assertIsNone(resumed_log.error)
+
+    def test_workflow_log_reports_write_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = WorkflowLog(Path(folder))
+            log.write("MAST", "message")
+            self.assertIsNotNone(log.error)
+
+    def test_app_offers_to_resume_interrupted_download_on_open(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state_file = Path(folder) / "pending.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "status": "running",
+                        "root": folder,
+                        "target": "M16",
+                        "products": [product("image.fits")],
+                        "parallel": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            app_file = Path(__file__).resolve().parents[1] / "app.py"
+            with (
+                patch("ui.download_resume.PENDING_DOWNLOAD_FILE", state_file),
+                patch("core.downloads.PENDING_DOWNLOAD_FILE", state_file),
+            ):
+                app = AppTest.from_file(str(app_file), default_timeout=10).run()
+
+        self.assertFalse(app.exception)
+        self.assertTrue(any("a été interrompu" in info.value for info in app.info))
+        self.assertTrue(
+            any(
+                "Reprendre le téléchargement" in button.label
+                for button in app.button
+            )
+        )
+
+    def test_app_restores_workflow_log_when_resuming_after_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = WorkflowLog.create(folder)
+            log.write("MAST", "Recherche précédente")
+            state_file = Path(folder) / "pending.json"
+            state_file.write_text(json.dumps({
+                "status": "paused",
+                "root": folder,
+                "target": "M16",
+                "products": [product("image.fits")],
+                "workflow_log": str(log.path),
+            }), encoding="utf-8")
+            app_file = Path(__file__).resolve().parents[1] / "app.py"
+            with (
+                patch("ui.download_resume.PENDING_DOWNLOAD_FILE", state_file),
+                patch("core.downloads.PENDING_DOWNLOAD_FILE", state_file),
+                patch("core.siril.get_data_directory", return_value=folder),
+                patch("core.downloads.download_product", return_value=("Téléchargé", Path(folder) / "image.fits")),
+            ):
+                app = AppTest.from_file(str(app_file), default_timeout=10).run()
+                next(button for button in app.button if "Reprendre le téléchargement" in button.label).click().run()
+                job = app.session_state["download_job"]
+                deadline = time.monotonic() + 5
+                while job.snapshot()["status"] == "running" and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(job.snapshot()["status"], "completed")
+                self.assertEqual(app.session_state["workflow_log"].path, log.path)
+                self.assertFalse(app.exception)
+            self.assertIn("image.fits", log.path.read_text(encoding="utf-8"))
+
     def test_parallel_downloads_are_limited_to_one_hundred_and_progress_is_combined(self):
         started = threading.Event()
         release = threading.Event()

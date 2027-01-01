@@ -160,17 +160,23 @@ def load_hst_images(filename, scratch=None):
                     "product_type": product_type,
                 }
                 image_data = scratch.array(shape, np.float32) if scratch else np.empty(shape, np.float32)
+                zero_count = 0
+                valid_count = 0
                 for region in image_blocks(shape):
                     data = hdu.section[region]
                     valid = np.isfinite(data)
+                    zero_count += int(np.count_nonzero(valid & (data == 0)))
                     if weight_hdu is not None:
                         weights = weight_hdu.section[region]
                         valid &= np.isfinite(weights) & (weights > 0)
+                    valid_count += int(np.count_nonzero(valid))
                     image_data[region] = np.where(valid, data, np.nan)
                 images.append(
                     {
                         "data": image_data,
                         "has_weight_map": bool(weight_hdus),
+                        "zero_count": zero_count,
+                        "valid_count": valid_count,
                         "wcs": wcs,
                         "metadata": metadata,
                         "filename": filename,
@@ -213,6 +219,15 @@ def discover_images(folder, scratch=None):
                 groups[key].append(image)
             print(f"-> {len(images)} image(s)", flush=True)
             for image in images:
+                wcs = image["wcs"]
+                print(
+                    f"  SCI : dimensions={image['data'].shape}, "
+                    f"pixels valides={image['valid_count']}, zéros finis={image['zero_count']}, "
+                    f"WHT={'oui' if image['has_weight_map'] else 'non'}, "
+                    f"CRVAL={wcs.wcs.crval.tolist()}, CRPIX={wcs.wcs.crpix.tolist()}, "
+                    f"matrice={wcs.pixel_scale_matrix.tolist()}",
+                    flush=True,
+                )
                 if not image["has_weight_map"]:
                     print(
                         f"  AVERTISSEMENT : {filename.name} sans carte WHT ; "

@@ -14,7 +14,9 @@ import streamlit as st
 from astropy.io import fits
 
 from core.gpu_monitor import GPUUtilizationError, NvidiaGPUMonitor
+from core.diagnostics import WorkflowLog
 from core.siril import get_data_directory, get_mosaic_temp_directory
+from ui.workflow_log import show_workflow_log, start_workflow_log
 
 
 TELESCOPE_DIR = Path(__file__).resolve().parents[2] / "telescope"
@@ -70,7 +72,7 @@ def detect_telescopes(source):
 def run_mosaic(
     source, telescope, output_folder=None, on_line=None, on_progress=None,
     on_cpu_usage=None, on_cpu_error=None, roman_reduction=2, roman_compress=False,
-    on_gpu_usage=None, on_gpu_error=None, on_tick=None,
+    on_gpu_usage=None, on_gpu_error=None, on_tick=None, on_raw_line=None,
 ):
     command = [sys.executable, "-u", str(MOSAIC_SCRIPTS[telescope]), str(source)]
     if output_folder:
@@ -118,6 +120,8 @@ def run_mosaic(
         def display_output(output_line):
             nonlocal gpu_monitor
             line = output_line.rstrip("\r\n")
+            if on_raw_line:
+                on_raw_line(line)
             progress = re.fullmatch(
                 r"MOSAIC_PROGRESS:(SCAN|CREATE):(\d+):(\d+)", line
             )
@@ -237,6 +241,25 @@ def render():
         st.error(f"Configuration du dossier de données invalide : {exc}")
         return
 
+    if not st.session_state.get("workflow_log"):
+        try:
+            log_directory = Path(default_directory).expanduser() / "logs"
+            logs = sorted(log_directory.glob("recherche_*.log"), reverse=True)
+        except OSError as exc:
+            st.error(f"Impossible de consulter les journaux : {exc}")
+            return
+        if logs:
+            selected_log = st.selectbox(
+                "Journal d'une recherche précédente (facultatif)",
+                logs,
+                index=None,
+                format_func=lambda path: path.name,
+                help="Choisissez le journal correspondant aux images pour y ajouter la mosaïque.",
+            )
+            if selected_log:
+                st.session_state["workflow_log"] = WorkflowLog(selected_log)
+    show_workflow_log()
+
     source_folder = st.text_input(
         "Dossier contenant les images",
         value=st.session_state.get("download_root", default_directory),
@@ -262,6 +285,15 @@ def render():
 
     telescope = None
     if st.button("🧩 Créer les mosaïques", type="primary"):
+        log = st.session_state.get("workflow_log")
+        if log is None:
+            try:
+                log = start_workflow_log(default_directory)
+            except OSError as exc:
+                st.error(f"Impossible de créer le journal de diagnostic : {exc}")
+                return
+            show_workflow_log()
+        log.write("MOSAÏQUE", f"Demande : source={source_folder}, sortie={output_folder or 'par défaut'}")
         st.session_state.pop("mosaic_detection_source", None)
         st.session_state.pop("mosaic_single_roman", None)
         st.session_state.pop("mosaic_telescope_choice", None)
@@ -276,6 +308,7 @@ def render():
                     "Aucune image JWST, HST ou Roman compatible trouvée dans ce dossier."
                 )
         except (OSError, ValueError, RuntimeError) as exc:
+            log.write("MOSAÏQUE", f"Démarrage impossible : {exc}", "ERROR")
             st.error(f"Impossible de lancer la création des mosaïques : {exc}")
             return
         if len(telescopes) == 1 and telescopes[0] != "ROMAN":
@@ -311,6 +344,9 @@ def render():
                         f"Aucune image {choice} compatible trouvée dans ce dossier."
                     )
             except (OSError, ValueError, RuntimeError) as exc:
+                st.session_state["workflow_log"].write(
+                    "MOSAÏQUE", f"Démarrage impossible : {exc}", "ERROR"
+                )
                 st.error(f"Impossible de lancer la création des mosaïques : {exc}")
                 return
             telescope = choice
@@ -318,6 +354,14 @@ def render():
             st.session_state.pop("mosaic_single_roman", None)
 
     if telescope is not None:
+        log = st.session_state["workflow_log"]
+        log.write(
+            "MOSAÏQUE",
+            f"Traitement : télescope={telescope}, source={source_folder}, "
+            f"sortie={output_folder or 'par défaut'}, "
+            f"réduction Roman={st.session_state.get('mosaic_roman_reduction', 2)}, "
+            f"compression Roman={st.session_state.get('mosaic_roman_compress', False)}",
+        )
         progress_bar = st.progress(0, text="Préparation du traitement…")
         monitor_gpu = telescope in ("JWST", "HST", "ROMAN")
         if monitor_gpu:
@@ -329,6 +373,7 @@ def render():
             cpu_chart = st.empty()
         terminal = st.empty()
         terminal_lines = []
+        log_error_reported = False
         cpu_samples = deque(maxlen=30)
         gpu_samples = deque(maxlen=30)
         gpu_name = None
@@ -391,8 +436,13 @@ def render():
         def display_gpu_error(message):
             nonlocal gpu_unavailable
             gpu_unavailable = True
+            log.write("MOSAÏQUE", message, "WARNING")
             st.warning(message)
             display_gpu()
+
+        def display_cpu_error(message):
+            log.write("MOSAÏQUE", message, "WARNING")
+            st.warning(message)
 
         def display_line(line):
             if line:
@@ -405,9 +455,17 @@ def render():
                     unsafe_allow_html=True,
                 )
 
+        def record_output(line):
+            nonlocal log_error_reported
+            log.write("MOSAÏQUE", line)
+            if log.error and not log_error_reported:
+                st.error(f"Impossible d'écrire le journal de diagnostic : {log.error}")
+                log_error_reported = True
+
         try:
             output = Path(output_folder).expanduser().resolve() if output_folder else None
         except (OSError, ValueError, RuntimeError) as exc:
+            log.write("MOSAÏQUE", f"Sortie invalide : {exc}", "ERROR")
             st.error(f"Impossible de lancer la création des mosaïques : {exc}")
             return
 
@@ -431,6 +489,7 @@ def render():
             display_timer()
 
         def update_progress(phase, completed, total):
+            log.write("MOSAÏQUE", f"Progression {phase} : {completed}/{total}")
             if total <= 0 or not 0 <= completed <= total:
                 display_line(f"Progression {telescope} invalide : {completed}/{total}.")
                 return
@@ -450,17 +509,21 @@ def render():
                 on_line=display_line,
                 on_progress=update_progress,
                 on_cpu_usage=display_cpu,
-                on_cpu_error=st.warning,
+                on_cpu_error=display_cpu_error,
                 on_gpu_usage=display_gpu if monitor_gpu else None,
                 on_gpu_error=display_gpu_error if monitor_gpu else None,
                 on_tick=display_timer if monitor_gpu else None,
+                on_raw_line=record_output,
                 roman_reduction=st.session_state.get("mosaic_roman_reduction", 2),
                 roman_compress=st.session_state.get("mosaic_roman_compress", False),
             )
         except (OSError, ValueError, RuntimeError) as exc:
+            log.write("MOSAÏQUE", f"Traitement impossible : {exc}", "ERROR")
             display_cpu(finished=True)
             if monitor_gpu:
                 display_gpu(finished=True)
+            if log.error:
+                st.error(f"Impossible d'écrire le journal de diagnostic : {log.error}")
             st.error(f"Impossible de lancer le traitement {telescope} : {exc}")
             return
         finally:
@@ -469,6 +532,9 @@ def render():
         display_cpu(finished=True)
         if monitor_gpu:
             display_gpu(finished=True)
+        log.write("MOSAÏQUE", f"Fin du traitement : code de sortie {return_code}")
+        if log.error:
+            st.error(f"Impossible d'écrire le journal de diagnostic : {log.error}")
         if return_code:
             st.error(
                 f"Le traitement des mosaïques {telescope} a échoué "

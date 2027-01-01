@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from core.diagnostics import DiagnosticLog
+from core.diagnostics import DiagnosticLog, WorkflowLog
 from core.product_selection import select_jwst_products
 from telescope.JWST.download_JWST import exposure_identifiers
 from tests.test_coverage import observation
@@ -348,6 +348,8 @@ class ProductSelectionTests(unittest.TestCase):
              patch.object(database, "DB_PATH", Path(directory) / "test.db"), \
              patch("ui.coverage.cached_dss_background", return_value=(None, "DSS", False)), \
              patch("core.mast.get_products", side_effect=fetch) as fetch_products:
+            log = WorkflowLog.create(directory)
+            app.session_state["workflow_log"] = log
             database.init_database()
             search_id = database.save_search("target", 0.1, "JWST")
             database.save_observations(search_id, observations)
@@ -361,6 +363,11 @@ class ProductSelectionTests(unittest.TestCase):
             while job["status"] == "running" and monotonic() < deadline:
                 sleep(0.01)
             self.assertEqual(job["status"], "completed")
+            journal = log.path.read_text(encoding="utf-8")
+            self.assertIn("Observation 6", journal)
+            self.assertIn("empreinte=POLYGON", journal)
+            self.assertIn("[COUVERTURE]", journal)
+            self.assertIn("[PRODUITS]", journal)
             app.run()
             self.assertFalse(app.exception)
             table = next(frame.value for frame in app.dataframe if "Nom" in frame.value.columns)
@@ -424,6 +431,26 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertIn("F444W : 2", summary)
         self.assertIn("Non renseignés : 1", summary)
         self.assertNotIn("F335M", summary)
+
+    def test_page_warns_when_selected_observation_has_no_selected_product(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        app.session_state["products"] = [
+            product("1", _auto_selected=True),
+            product("2", "jw02739001001_02105_00002_nrcalong_i2d.fits", _auto_selected=False),
+            product("3", _auto_selected=False),
+        ]
+        app.session_state["workflow_observation_ids"] = ["1", "2", "3"]
+        app.run()
+        self.assertFalse(app.exception)
+        warning = next(item.value for item in app.warning if "Aucun produit sélectionné" in item.value)
+        self.assertIn("2", warning)
+        self.assertNotIn("3", warning)
+        app.session_state["product_editor_default"] = {
+            "edited_rows": {1: {"Télécharger": True}}, "added_rows": [], "deleted_rows": [],
+        }
+        app.run()
+        self.assertFalse(any("Aucun produit sélectionné" in item.value for item in app.warning))
 
     def test_page_loads_roman_asdf_and_explains_processing_limit(self):
         page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"

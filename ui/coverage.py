@@ -121,14 +121,18 @@ def nearest_candidate_group(observations, suggestions, reference_id, cell):
 
 
 def coverage_chart(
-    reference, filters, common, background=None, background_opaque=False, selected_point=None
+    reference, filters, common, background=None, background_opaque=False,
+    selected_point=None, visible_groups=None,
 ):
     xmin, ymin, xmax, ymax = coverage_bounds(reference, filters)
     extent = xmax - xmin
     tolerance = extent / 3000
+    if visible_groups is None:
+        visible_groups = set(filters)
     records = [
         record
         for index, (name, item) in enumerate(filters.items())
+        if name in visible_groups
         for record in boundary_records(item["geometry"], name, str(index), tolerance)
     ]
     x = alt.X(
@@ -145,7 +149,11 @@ def coverage_chart(
         x=x, y=y, color=alt.Color(
             "filtre:N",
             title="Groupe",
-            legend=alt.Legend(orient="bottom", columns=1, labelLimit=0),
+            scale=alt.Scale(domain=list(filters)),
+            legend=alt.Legend(
+                orient="bottom", columns=1, labelLimit=0,
+                values=[name for name in filters if name in visible_groups],
+            ),
         ),
         detail="contour:N", order="point:Q", tooltip=["filtre:N"],
     )
@@ -199,6 +207,11 @@ def render_observation_coverage(observations, candidates=()):
         "par observation, pas les couvertures exactes des produits FITS. Les "
         "observations sont regroupées par filtres, mission, instrument et cible."
     )
+    st.caption(
+        "La référence ne représente qu'une observation. La couverture mosaïque "
+        "est estimée sur l'union des empreintes des filtres sélectionnés pour "
+        "une même mission, un même instrument et une même cible."
+    )
     if not observations:
         st.info("Cochez au moins une observation pour comparer les couvertures.")
         return
@@ -224,6 +237,7 @@ def render_observation_coverage(observations, candidates=()):
 
     table = []
     incomplete = False
+    mosaic_incomplete = False
     for name, item in filters.items():
         percentage = item["percentage"]
         missing = bool(item["unknown"])
@@ -232,14 +246,34 @@ def render_observation_coverage(observations, candidates=()):
         else:
             display = f"{'≥ ' if missing else ''}{percentage:.4f} %"
             if percentage >= 100 - 1e-8:
-                status = "Complète (estimée)"
+                status = "Référence complète (estimée)"
             elif missing:
                 status = "Incomplète ou indéterminée"
             else:
                 status = "Incomplète"
         if percentage is None or percentage < 100 - 1e-8:
             incomplete = True
-        table.append({"Groupe": name, "Couverture de la référence": display, "État": status})
+        mosaic_percentage = item["mosaic_percentage"]
+        mosaic_unknown = bool(item["mosaic_unknown"])
+        if mosaic_percentage is None:
+            mosaic_display, mosaic_status = "Indéterminée", "Empreinte indisponible"
+        else:
+            mosaic_display = f"{mosaic_percentage:.4f} %"
+            if mosaic_unknown:
+                mosaic_status = "Indéterminée : empreintes manquantes"
+            elif mosaic_percentage >= 100 - 1e-8:
+                mosaic_status = "Complète (estimée)"
+            else:
+                mosaic_status = "Incomplète"
+        if mosaic_percentage is None or mosaic_percentage < 100 - 1e-8 or mosaic_unknown:
+            mosaic_incomplete = True
+        table.append({
+            "Groupe": name,
+            "Couverture de la référence": display,
+            "État": status,
+            "Couverture mosaïque estimée": mosaic_display,
+            "État mosaïque": mosaic_status,
+        })
     st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
     if incomplete:
         st.warning(
@@ -247,6 +281,16 @@ def render_observation_coverage(observations, candidates=()):
             "zone de référence, ou sa couverture est indéterminée. Ajoutez si "
             "possible des observations avant de charger leurs produits."
         )
+    if mosaic_incomplete:
+        st.warning(
+            "La couverture de la mosaïque est incomplète ou indéterminée pour "
+            "au moins un groupe, même si la référence est entièrement couverte."
+        )
+    st.caption(
+        "Ces pourcentages utilisent les empreintes des observations, pas les "
+        "pixels des fichiers sélectionnés ou téléchargés ; ils ne garantissent "
+        "pas la couverture de la mosaïque ni de la recomposition."
+    )
     if len(filters) < 2:
         st.info("Cochez plusieurs filtres pour comparer leur couverture.")
     if any(not str(observation.get("filters") or "").strip() for observation in observations):
@@ -282,6 +326,13 @@ def render_observation_coverage(observations, candidates=()):
         st.warning(f"Recherche des candidats impossible : {exc}")
     chart_column, suggestions_column = st.columns([3, 2], gap="large")
     with chart_column:
+        st.caption(
+            "Groupes affichés sur la carte (sans effet sur la sélection ni les calculs) :"
+        )
+        visible_groups = {
+            name for name in filters
+            if st.checkbox(name, value=True, key=f"coverage_visible_{name}")
+        }
         show_background = st.checkbox(
             "Afficher le fond de ciel DSS",
             value=True,
@@ -325,7 +376,10 @@ def render_observation_coverage(observations, candidates=()):
         )
         bounds = coverage_bounds(reference, filters)
         chart = st.altair_chart(
-            coverage_chart(reference, filters, common, background, background_opaque, selected_point),
+            coverage_chart(
+                reference, filters, common, background, background_opaque, selected_point,
+                visible_groups=visible_groups,
+            ),
             width="content",
             height=min(1200, 590 + 15 * len(filters)),
             theme=None,

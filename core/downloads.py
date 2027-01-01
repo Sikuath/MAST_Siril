@@ -44,12 +44,13 @@ def discard_pending_download(data, state_file=None):
 
 
 class DownloadJob:
-    def __init__(self, products, root, target, state_file=None, parallel=False):
+    def __init__(self, products, root, target, state_file=None, parallel=False, workflow_log=None):
         self.state_file = Path(state_file) if state_file else None
         self.products = list(products)
         self.root = Path(root).expanduser()
         self.target = safe_name(target)
         self.parallel = parallel
+        self.workflow_log = workflow_log
         self.cancellation = DownloadCancellation()
         self._lock = threading.Lock()
         self._destination_locks = {
@@ -125,12 +126,17 @@ class DownloadJob:
                     "target": self.target,
                     "products": self.products,
                     "parallel": self.parallel,
+                    "workflow_log": str(self.workflow_log.path) if self.workflow_log else None,
                 }),
                 encoding="utf-8",
             )
             os.replace(temp, self.state_file)
-        except OSError:
-            pass
+        except OSError as exc:
+            message = f"Impossible d'enregistrer la reprise du téléchargement : {exc}"
+            with self._lock:
+                self._state["errors"].append(message)
+            if self.workflow_log:
+                self.workflow_log.write("TÉLÉCHARGEMENT", message, "ERROR")
 
     def _clear_state(self):
         if self.state_file:
@@ -139,9 +145,22 @@ class DownloadJob:
     def run(self):
         _active_jobs.add(self)
         self._save_state("running")
+        if self.workflow_log:
+            self.workflow_log.write(
+                "TÉLÉCHARGEMENT",
+                f"Début : cible={self.target}, dossier={self.root}, "
+                f"produits={len(self.products)}, parallèle={self.parallel}",
+            )
         try:
             self._run()
         finally:
+            if self.workflow_log:
+                state = self.snapshot()
+                self.workflow_log.write(
+                    "TÉLÉCHARGEMENT",
+                    f"Fin : état={state['status']}, téléchargés={state['downloaded']}, "
+                    f"déjà présents={state['skipped']}, erreurs={state['errors']}",
+                )
             _active_jobs.discard(self)
 
     def _run(self):
@@ -200,6 +219,12 @@ class DownloadJob:
             with self._lock:
                 self._state.update(count=index + 1, filename=filename)
                 self._active_files[index] = filename
+            if self.workflow_log:
+                self.workflow_log.write(
+                    "TÉLÉCHARGEMENT",
+                    f"Produit : observation={product.get('_obsid')}, "
+                    f"mission={product.get('_mission')}, fichier={filename}, dossier={destination}",
+                )
             try:
                 destination.mkdir(parents=True, exist_ok=True)
                 roman_asdf = (
@@ -242,11 +267,15 @@ class DownloadJob:
                 with self._lock:
                     key = "skipped" if result == "Déjà présent" else "downloaded"
                     self._state[key] += 1
+                if self.workflow_log:
+                    self.workflow_log.write("TÉLÉCHARGEMENT", f"{filename} : {result}")
             except DownloadCancelled:
                 raise
             except Exception as exc:
                 with self._lock:
                     self._state["errors"].append(f"{filename} : {exc}")
+                if self.workflow_log:
+                    self.workflow_log.write("TÉLÉCHARGEMENT", f"{filename} : {exc}", "ERROR")
                 self.cancellation.check()
             finally:
                 with self._lock:

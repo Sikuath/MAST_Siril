@@ -108,6 +108,9 @@ class HSTMosaicTests(unittest.TestCase):
                 self.assertTrue(create_mosaic(images, metadata, source))
             self.assertEqual(ignored, [])
             self.assertIn("sans carte WHT", log.getvalue())
+            self.assertIn("pixels valides=", log.getvalue())
+            self.assertIn("zéros finis=", log.getvalue())
+            self.assertIn("CRVAL=", log.getvalue())
 
             with fits.open(next(source.glob("*_mosaic.fits"))) as hdul:
                 mosaic = hdul[0].data

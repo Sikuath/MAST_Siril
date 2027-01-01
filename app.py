@@ -4,6 +4,7 @@ from pathlib import Path
 import streamlit as st
 
 from core.database import init_database
+from ui.download_resume import render_pending_download
 from ui.sidebar import WORKFLOW_NAVIGATION_LABEL, render_sidebar
 
 
@@ -64,4 +65,5 @@ page = st.navigation(pages, position="sidebar")
 if page.url_path != "traitement_siril":
     st.session_state.pop("siril_gui_launch_result", None)
 render_sidebar(configuration_page)
+render_pending_download()
 page.run()

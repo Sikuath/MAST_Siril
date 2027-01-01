@@ -13,17 +13,15 @@ import threading
 import altair as alt
 import pandas as pd
 import streamlit as st
+from shapely.errors import GEOSException
+from core.coverage import calculate_coverage
 from core.diagnostics import DiagnosticLog
 from core.dictionary import telescope_key
 from ui.coverage import render_observation_coverage
 from ui.observation_table import declare_observation_table
-from core.downloads import (
-    MAX_PARALLEL_DOWNLOADS,
-    PENDING_DOWNLOAD_FILE,
-    DownloadJob,
-    discard_pending_download,
-    load_pending_download,
-)
+from ui.download_resume import start_download
+from ui.workflow_log import show_workflow_log, start_workflow_log
+from core.downloads import MAX_PARALLEL_DOWNLOADS
 from core.mast import (
     MISSIONS,
     MastRequestCancellation,
@@ -695,6 +693,11 @@ def render_mast_diagnostics(
         diagnostic_log.drain()
         history = diagnostic_log.get_history()
         st.session_state[history_key] = history
+        if diagnostic_log.workflow_log and diagnostic_log.workflow_log.error:
+            st.error(
+                f"Impossible d'écrire le journal de diagnostic : "
+                f"{diagnostic_log.workflow_log.error}"
+            )
     else:
         history = st.session_state.get(history_key, [])
 
@@ -870,12 +873,6 @@ def render_products_status(products_context):
         return
 
     loaded = result["loaded"]
-    print("OBSERVATIONS DANS LES PRODUITS :", sorted({
-        str(product.get("_obsid"))
-        for product in loaded
-    }))
-    print("NOMBRE TOTAL DE PRODUITS :", len(loaded))
-    print("ERREURS DU JOB :", result["errors"])
     errors = result["errors"]
     size_notices = result["size_notices"]
 
@@ -945,36 +942,20 @@ def render_products_status(products_context):
     # Reconstruit la page principale pour afficher le tableau des produits.
     st.rerun()
 
-def start_download(products, root, target, parallel=False):
-    job = DownloadJob(
-        products, root, target, state_file=PENDING_DOWNLOAD_FILE, parallel=parallel
-    )
-    st.session_state["download_job"] = job
-    threading.Thread(target=job.run, daemon=True).start()
-    return job
-
-
-def render_pending_download():
-    pending = load_pending_download()
-    if not pending:
-        return False
-    label = "mis en pause" if pending.get("status") == "paused" else "interrompu"
-    st.info(
-        f"Un téléchargement de {len(pending['products'])} produit(s) pour "
-        f"{pending['target']} a été {label}. Les fichiers déjà terminés seront "
-        "conservés et les fichiers partiels repris."
-    )
-    resume_col, discard_col = st.columns(2)
-    if resume_col.button("▶️ Reprendre le téléchargement", key="resume_pending"):
-        start_download(
-            pending["products"], pending["root"], pending["target"],
-            parallel=pending.get("parallel") is True,
-        )
-        st.rerun(scope="fragment")
-    if discard_col.button("🗑 Abandonner", key="discard_pending"):
-        discard_pending_download(pending)
-        st.rerun(scope="fragment")
-    return True
+def missing_product_observations(products, selected_indices, observation_ids):
+    selected_products = [products[index] for index in selected_indices]
+    selected_uris = {
+        str(product.get("dataURI") or "").strip()
+        for product in selected_products
+        if str(product.get("dataURI") or "").strip()
+    }
+    represented = {
+        str(product.get("_obsid") or "")
+        for product in products
+        if str(product.get("dataURI") or "").strip() in selected_uris
+    }
+    represented.update(str(product.get("_obsid") or "") for product in selected_products)
+    return sorted(set(map(str, observation_ids)) - represented)
 
 
 @st.fragment(run_every="1s")
@@ -984,9 +965,6 @@ def render_download_controls(
     job = st.session_state.get("download_job")
     state = job.snapshot() if job else None
     running = bool(state and state["status"] == "running")
-
-    if not running and render_pending_download():
-        return
 
     parallel = False
     if products:
@@ -1002,19 +980,9 @@ def render_download_controls(
         if not selected_indices:
             st.warning("Cochez au moins un produit.")
         else:
-            selected_observations_in_workflow = [
-                str(obsid) for obsid in observation_ids
-            ]
-
-            product_obsids = {
-                str(products[index].get("_obsid", ""))
-                for index in selected_indices
-            }
-
-            missing_observations = (
-                set(selected_observations_in_workflow) - product_obsids
+            missing_observations = missing_product_observations(
+                products, selected_indices, observation_ids
             )
-
             if missing_observations:
                 st.warning(
                     "Certaines observations du tableau 1 ne sont pas "
@@ -1022,18 +990,24 @@ def render_download_controls(
                     + ", ".join(sorted(missing_observations))
                 )
 
-            job = start_download(
-                [products[index] for index in selected_indices],
-                root,
-                target,
-                parallel=parallel,
-            )
+            try:
+                job = start_download(
+                    [products[index] for index in selected_indices],
+                    root,
+                    target,
+                    parallel=parallel,
+                )
+            except (OSError, RuntimeError) as exc:
+                st.error(f"Impossible de démarrer le téléchargement : {exc}")
+                return
             state = job.snapshot()
             running = state["status"] == "running"
 
     if not job:
         return
 
+    if job.workflow_log and job.workflow_log.error:
+        st.error(f"Impossible d'écrire le journal de diagnostic : {job.workflow_log.error}")
     st.progress(state["progress"])
     if running:
         history = pd.DataFrame(
@@ -1098,12 +1072,21 @@ def render_download_controls(
         return
 
     if state["status"] == "paused":
+        for error in state["errors"]:
+            st.error(error)
         st.info(
             "Téléchargement en pause. Il pourra être repris ici, même après "
             "avoir fermé et rouvert l'application."
         )
         if st.button("▶️ Reprendre le téléchargement", key="resume_download"):
-            start_download(job.products, job.root, job.target, parallel=job.parallel)
+            try:
+                start_download(
+                    job.products, job.root, job.target, parallel=job.parallel,
+                    workflow_log_path=job.workflow_log.path if job.workflow_log else None,
+                )
+            except (OSError, RuntimeError) as exc:
+                st.error(f"Impossible de reprendre le téléchargement : {exc}")
+                return
             st.rerun(scope="fragment")
         return
 
@@ -1127,6 +1110,7 @@ def render():
     )
     title_column.title("Recherche MAST")
     st.caption("Exploration MAST et traitement Siril")
+    show_workflow_log()
     st.markdown(
         "Recherchez des observations spatiales, choisissez les produits scientifiques, "
         "téléchargez-les pour en faire des mosaïques et lancer Siril pour les traiter."
@@ -1141,6 +1125,7 @@ def render():
     if pending_search is not None:
         st.session_state["mast_target_input"] = pending_search["target"]
         st.session_state["mast_radius_input"] = pending_search["radius"]
+        st.session_state["aladin_workflow_pending"] = True
     st.session_state.setdefault("mast_target_input", "M16")
     st.session_state.setdefault("mast_radius_input", 0.15)
 
@@ -1178,6 +1163,15 @@ def render():
         search_button = st.form_submit_button("🔍 Rechercher dans MAST", type="primary")
 
     if search_button:
+        log = st.session_state.get("workflow_log")
+        if not st.session_state.pop("aladin_workflow_pending", False) or log is None:
+            try:
+                log = start_workflow_log(default_directory)
+            except OSError as exc:
+                st.error(f"Impossible de créer le journal de diagnostic : {exc}")
+                return
+            show_workflow_log()
+        log.write("MAST", f"Recherche : cible={target_input}, mission={mission}, rayon={radius}, téléchargement={download_root}")
         st.session_state["mast_diagnostic_history"] = []
         previous_job = st.session_state.get("mast_search_job")
         if previous_job:
@@ -1208,7 +1202,7 @@ def render():
         st.session_state.pop("mast_search_notice", None)
         job = {
             "cancellation": MastRequestCancellation(),
-            "diagnostic_log": DiagnosticLog(),
+            "diagnostic_log": DiagnosticLog(workflow_log=log, stage="MAST"),
             "counts": {},
             "download_root": download_root,
             "mast_progress": None,
@@ -1283,7 +1277,6 @@ def render():
                 on_change=partial(save_observation_selections, editor_generation),
             )
         selected_ids = st.session_state.get("selected_observation_ids", [])
-        st.write("DEBUG — sélection Python :", selected_ids)
         preview_index = st.session_state.get("preview_observation_index", 0)
         selected_id = str(get_obsid(observations[preview_index]))
         with preview_col:
@@ -1336,11 +1329,38 @@ def render():
             else:
                 # Nouveau journal indépendant de celui de la recherche.
                 st.session_state["products_diagnostic_history"] = []
-                print("OBSERVATIONS ENVOYÉES AU JOB PRODUITS :", selected_ids)
-                print("SÉLECTION SESSION STATE :", st.session_state.get("selected_observation_ids", []))
+                log = st.session_state.get("workflow_log")
+                if log:
+                    log.write("SÉLECTION", f"Référence : {coverage_reference}")
+                    for observation in selected_observations:
+                        log.write(
+                            "SÉLECTION",
+                            f"Observation {get_obsid(observation)} : "
+                            f"mission={observation.get('obs_collection')}, "
+                            f"instrument={observation.get('instrument_name')}, "
+                            f"cible={observation.get('target_name')}, "
+                            f"filtres={observation.get('filters')}, "
+                            f"empreinte={observation.get('s_region')}",
+                        )
+                    try:
+                        _, coverage, _, coverage_errors = calculate_coverage(
+                            selected_observations, coverage_reference
+                        )
+                    except (ValueError, GEOSException) as exc:
+                        log.write("COUVERTURE", f"Calcul impossible : {exc}", "WARNING")
+                    else:
+                        for name, item in coverage.items():
+                            log.write(
+                                "COUVERTURE",
+                                f"{name} : référence={item['percentage']}, "
+                                f"mosaïque={item['mosaic_percentage']}, "
+                                f"empreintes inconnues={item['mosaic_unknown']}",
+                            )
+                        for obsid, error in coverage_errors.items():
+                            log.write("COUVERTURE", f"{obsid} : {error}", "WARNING")
                 job = {
                     "status": "running",
-                    "diagnostic_log": DiagnosticLog(),
+                    "diagnostic_log": DiagnosticLog(workflow_log=log, stage="PRODUITS"),
                     "cancel_event": threading.Event(),
                     "selected_ids": [str(obsid) for obsid in selected_ids],
                     "id_to_obs": {
@@ -1358,10 +1378,6 @@ def render():
                     "result": None,
                     "finalized": False,
                 }
-                print("OBSERVATIONS DU JOB :", [
-                    str(get_obsid(obs))
-                    for obs in job["selected_observations"]
-                ])
                 st.session_state["mast_products_job"] = job
 
                 threading.Thread(
@@ -1464,6 +1480,16 @@ def render():
             f"**Fichiers sélectionnés par filtre ou combinaison :** "
             f"{filter_summary or 'aucun'}"
         )
+        missing_observations = missing_product_observations(
+            products, selected_indices,
+            st.session_state.get("workflow_observation_ids", []),
+        )
+        if missing_observations:
+            st.warning(
+                "Aucun produit sélectionné ne représente les observations suivantes : "
+                + ", ".join(missing_observations)
+                + ". Leur couverture estimée n'est donc pas garantie dans la mosaïque."
+            )
 
     render_download_controls(
     products,

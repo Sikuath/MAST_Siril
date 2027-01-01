@@ -8,6 +8,7 @@ from astropy.wcs import WCS
 from core.lrvb import (
     align_mosaics,
     compose_lrvb,
+    load_mosaic,
     preview_rgb,
     preview_white_level,
     save_rgb_layers,
@@ -27,6 +28,47 @@ def make_header(crpix1=3):
 
 
 class LrvbTests(unittest.TestCase):
+    def test_mosaic_footprint_masks_only_pixels_without_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test_mosaic.fits"
+            footprint = Path(folder) / "test_mosaic_footprint.fits"
+            values = np.ones((5, 5), np.float32)
+            values[0, 0] = values[1, 1] = 0
+            weights = np.ones((5, 5), np.float32)
+            weights[0, 0] = 0
+            weights[2, 2] = np.nan
+            fits.writeto(path, values, make_header())
+            fits.writeto(footprint, weights, make_header())
+            data, _, _ = load_mosaic(path)
+            self.assertTrue(np.isnan(data[0, 0]))
+            self.assertTrue(np.isnan(data[2, 2]))
+            self.assertEqual(data[1, 1], 0)
+            self.assertEqual(data[3, 3], 1)
+
+    def test_mosaic_rejects_misaligned_footprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test_mosaic.fits"
+            footprint = Path(folder) / "test_mosaic_footprint.fits"
+            fits.writeto(path, np.ones((5, 5)), make_header())
+            fits.writeto(footprint, np.ones((5, 5)), make_header(crpix1=4))
+            with self.assertRaisesRegex(ValueError, "WCS du masque.*incompatible"):
+                load_mosaic(path)
+
+    def test_compressed_roman_footprint_is_applied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "roman_mosaic.fits"
+            footprint = Path(folder) / "roman_mosaic_footprint.fits"
+            weights = np.ones((5, 5), np.float32)
+            weights[2, 2] = 0
+            for output, values in ((path, np.ones((5, 5), np.float32)), (footprint, weights)):
+                fits.HDUList([
+                    fits.PrimaryHDU(),
+                    fits.CompImageHDU(values, header=make_header(), compression_type="GZIP_2", quantize_level=0),
+                ]).writeto(output)
+            data, _, _ = load_mosaic(path)
+            self.assertTrue(np.isnan(data[2, 2]))
+            self.assertEqual(data[0, 0], 1)
+
     def test_alignment_uses_reference_wcs_and_preserves_no_coverage(self):
         with tempfile.TemporaryDirectory() as folder:
             red = Path(folder) / "red_mosaic.fits"

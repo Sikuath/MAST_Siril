@@ -1,16 +1,51 @@
 from collections import deque
 from datetime import datetime
+import os
+from pathlib import Path
 from queue import Empty, Queue
 import threading
+from uuid import uuid4
+
+
+class WorkflowLog:
+    """Journal persistant partagé entre les étapes et leurs threads."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.error = None
+
+    @classmethod
+    def create(cls, data_directory):
+        directory = Path(data_directory).expanduser().resolve() / "logs"
+        directory.mkdir(parents=True, exist_ok=True)
+        name = f"recherche_{datetime.now().astimezone():%Y%m%d_%H%M%S}_{uuid4().hex[:8]}.log"
+        path = directory / name
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(descriptor)
+        return cls(path)
+
+    def write(self, stage, message, level="INFO"):
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self.lock:
+            if self.error is not None:
+                return
+            try:
+                with self.path.open("a", encoding="utf-8") as file:
+                    file.write(f"[{timestamp}] [{stage}] [{level}] {message}\n")
+            except OSError as exc:
+                self.error = str(exc)
 
 
 class DiagnosticLog:
     """Journal de diagnostic thread-safe pour les différents traitements."""
 
-    def __init__(self, max_lines=500):
+    def __init__(self, max_lines=500, workflow_log=None, stage="MAST"):
         self.events = Queue()
         self.history = deque(maxlen=max_lines)
         self.lock = threading.Lock()
+        self.workflow_log = workflow_log
+        self.stage = stage
 
     def emit(self, message, level="INFO"):
         """Ajoute un événement horodaté dans la file."""
@@ -22,6 +57,8 @@ class DiagnosticLog:
         }
 
         self.events.put(event)
+        if self.workflow_log:
+            self.workflow_log.write(self.stage, event["message"], event["level"])
 
     def info(self, message):
         self.emit(message, "INFO")

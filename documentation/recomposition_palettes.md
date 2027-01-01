@@ -21,6 +21,13 @@ avec la résolution de pixel la plus faible des trois bandes. Les zones hors de
 cette grille ne sont pas incluses. Après un changement du mode de calcul CPU/GPU
 dans **Configuration**, réalignez les couches.
 
+Lorsqu'un fichier associé `_mosaic_footprint.fits` est présent, ses poids nuls
+ou invalides indiquent les pixels sans couverture. Un masque absent ou
+incompatible est signalé. Après alignement, l'application indique si des
+pixels couverts sur la grille n'existent pas dans les trois bandes : ils ne
+seront pas présents dans la recomposition couleur. Le pourcentage ne décrit
+que la grille de référence, pas les zones situées hors de celle-ci.
+
 ## Choisir et régler une palette
 
 Choisissez une palette prédéfinie, puis ajustez ses cinq coefficients ; l’aperçu
