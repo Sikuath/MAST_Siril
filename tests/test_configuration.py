@@ -9,6 +9,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from core.hardware import GPUResult, HardwareReport
+from core.diagnostics import WorkflowLog
 from core.mast import DEFAULT_DOWNLOAD_DIR
 from core.siril import (
     DEFAULT_MOSAIC_TEMP_DIRECTORY, get_data_directory, get_mosaic_compute_mode,
@@ -18,6 +19,72 @@ from core.siril import (
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_journal_table_view_delete_and_active_protection(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/configuration.py"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "config.json"
+            config.write_text(json.dumps({
+                "siril_path": "siril", "siril_args": [], "data_directory": folder,
+            }), encoding="utf-8")
+            directory = root / "logs"
+            directory.mkdir()
+            old = directory / "recherche_20270101.log"
+            older = directory / "recherche_20261231.log"
+            active = directory / "recherche_20270102.log"
+            pending = directory / "recherche_20270103.log"
+            unrelated = directory / "autre.log"
+            old.write_text("Ancien journal\n<script>alert('test')</script>", encoding="utf-8")
+            older.write_text("Journal plus ancien", encoding="utf-8")
+            active.write_text("Journal actif", encoding="utf-8")
+            pending.write_text("Journal en attente", encoding="utf-8")
+            unrelated.write_text("À conserver", encoding="utf-8")
+            (directory / "recherche_lien.log").symlink_to(unrelated)
+            with patch("core.siril.CONFIG_PATH", config), \
+                 patch("core.downloads.load_pending_download",
+                       return_value={"workflow_log": str(pending)}):
+                app = AppTest.from_file(str(page))
+                app.session_state["workflow_log"] = WorkflowLog(active)
+                app.run()
+                self.assertFalse(app.exception)
+                rows = app.dataframe[0].value.to_dict("records")
+                self.assertEqual(
+                    [row["Journal"] for row in rows],
+                    [pending.name, active.name, old.name, older.name],
+                )
+                self.assertEqual([row["État"] for row in rows], ["Protégé", "Protégé", "", ""])
+                app.selectbox[0].select(old).run()
+                terminal = next(
+                    item.value for item in app.markdown if 'class="mosaic-terminal"' in item.value
+                )
+                self.assertIn("Ancien journal\n", terminal)
+                self.assertIn("&lt;script&gt;alert(&#x27;test&#x27;)&lt;/script&gt;", terminal)
+                self.assertNotIn("<script>", terminal)
+
+                table_key = f"workflow_logs_table_{app.session_state['workflow_logs_generation']}"
+                app.session_state[table_key] = {
+                    "edited_rows": {1: {"Sélectionner": True}},
+                    "added_rows": [], "deleted_rows": [],
+                }
+                app.run()
+                self.assertTrue(any("journaux protégés" in w.value for w in app.warning))
+                self.assertFalse(any(b.label == "Supprimer les journaux sélectionnés" for b in app.button))
+
+                app.session_state[table_key] = {
+                    "edited_rows": {2: {"Sélectionner": True}, 3: {"Sélectionner": True}},
+                    "added_rows": [], "deleted_rows": [],
+                }
+                app.run()
+                next(c for c in app.checkbox if c.label.startswith("Confirmer la suppression")).check().run()
+                next(b for b in app.button if b.label == "Supprimer les journaux sélectionnés").click().run()
+                self.assertFalse(app.exception)
+                self.assertFalse(old.exists())
+                self.assertFalse(older.exists())
+                self.assertTrue(active.exists())
+                self.assertTrue(pending.exists())
+                self.assertTrue(unrelated.exists())
+                self.assertTrue(any("supprimé" in message.value for message in app.success))
+
     def test_saving_preserves_other_settings_and_updates_siril_command(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"

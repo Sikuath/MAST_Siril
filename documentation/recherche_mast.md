@@ -14,6 +14,11 @@ d'un téléchargement conserve le même journal ; après redémarrage, la page
 Mosaïques permet aussi de sélectionner un journal existant. Si la mosaïque est
 lancée seule, un nouveau journal est créé.
 
+Dans **Configuration**, le tableau des journaux permet de consulter leur
+contenu et de supprimer les fichiers sélectionnés après confirmation. Le journal
+de la session et celui d'un téléchargement à reprendre sont protégés ; les
+journaux utilisés par une autre session ne sont pas détectés.
+
 Ce fichier peut contenir des noms de cibles, des noms de fichiers et des chemins
 locaux : vérifiez son contenu avant de le partager. Il facilite le diagnostic
 mais ne permet pas à lui seul de déterminer la cause de tous les défauts.
