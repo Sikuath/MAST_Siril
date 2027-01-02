@@ -8,12 +8,16 @@ WORKFLOW_CAPTION = "Naviguer dans les différentes étapes de l'application."
 WORKFLOW_NAVIGATION_LABEL = f"{WORKFLOW_TITLE}\n\n{WORKFLOW_CAPTION}"
 
 
-def render_sidebar(configuration_page=None):
+def render_sidebar(configuration_page=None, journalisation_page=None, base_sqlite_page=None):
     with st.sidebar:
         st.title("MAST Siril")
         st.caption("Configurer l'application MAST Siril.")
         if configuration_page is not None:
             st.page_link(configuration_page, label="Configuration", icon="⚙️")
+        if journalisation_page is not None:
+            st.page_link(journalisation_page, label="Journalisation", icon="📋")
+        if base_sqlite_page is not None:
+            st.page_link(base_sqlite_page, label="Base SQLite", icon="🗄️")
         
         st.divider()
         st.subheader("Documentation workflow")

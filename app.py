@@ -34,6 +34,12 @@ if css.strip():
 configuration_page = st.Page(
     "ui/pages/configuration.py", title="Configuration", icon="⚙️", visibility="hidden"
 )
+journalisation_page = st.Page(
+    "ui/pages/journalisation.py", title="Journalisation", icon="📋", visibility="hidden"
+)
+base_sqlite_page = st.Page(
+    "ui/pages/base_sqlite.py", title="Base SQLite", icon="🗄️", visibility="hidden"
+)
 pages = {
     WORKFLOW_NAVIGATION_LABEL: [
         st.Page(
@@ -59,11 +65,13 @@ pages = {
             icon="",
         ),
         configuration_page,
+        journalisation_page,
+        base_sqlite_page,
     ],
 }
 page = st.navigation(pages, position="sidebar")
 if page.url_path != "traitement_siril":
     st.session_state.pop("siril_gui_launch_result", None)
-render_sidebar(configuration_page)
+render_sidebar(configuration_page, journalisation_page, base_sqlite_page)
 render_pending_download()
 page.run()

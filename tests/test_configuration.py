@@ -20,7 +20,7 @@ from core.siril import (
 
 class ConfigurationTests(unittest.TestCase):
     def test_journal_table_view_delete_and_active_protection(self):
-        page = Path(__file__).resolve().parents[1] / "ui/pages/configuration.py"
+        page = Path(__file__).resolve().parents[1] / "ui/pages/journalisation.py"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             config = root / "config.json"

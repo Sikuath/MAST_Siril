@@ -87,6 +87,8 @@ arguments sont saisis sous forme de liste JSON.
 Les modifications sont enregistrées dans ce fichier et partagées entre les
 sessions de l'application. Le dossier sert de valeur par défaut aux téléchargements
 et aux traitements ; les dossiers choisis pour une opération restent utilisables.
+La page **Base SQLite**, sous Journalisation, permet de parcourir les tables du
+cache par pages de 50 lignes, en lecture seule.
 La configuration fournie utilise Flatpak sous Linux :
 
 ```json
