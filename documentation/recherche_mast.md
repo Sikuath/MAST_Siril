@@ -29,6 +29,20 @@ mais ne permet pas à lui seul de déterminer la cause de tous les défauts.
 3. Si nécessaire, utilisez **Arrêter la recherche MAST** pour annuler une
    recherche en cours.
 
+Pour Roman, HST et JWST, la liste **Type de fichier à inclure dans le premier
+tableau** permet de choisir respectivement `CAL` ou `COADD`, `DRC`, `DRZ`,
+`DRW`, `FLC` ou `FLT`, et `CAL` ou `I2D`. Le choix **Tous les types**
+conserve le fonctionnement habituel.
+
+Lorsqu'un type est choisi, une recherche globale récupère les métadonnées des
+observations ; l'application filtre localement le nom de leur fichier principal.
+Elle vérifie séparément les produits des observations dont le fichier principal
+est absent. Si cette vérification échoue, la recherche signale l'erreur plutôt
+que de présenter une liste incomplète comme complète. Une observation dont le
+fichier principal est d'un autre type est exclue, même si elle possède
+éventuellement un produit associé du type demandé. Le filtrage concerne le
+premier tableau, pas la liste des produits chargée ultérieurement.
+
 Les observations dont l’empreinte intersecte le cercle de recherche sont
 recherchées. MAST transmet les résultats par pages après un calcul initial :
 le tableau peut rester vide pendant cette attente. Les comptes d’images de
@@ -52,7 +66,7 @@ réservées à un usage non commercial ; voir la licence
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) et les
 [titulaires des droits](https://archive.stsci.edu/publishing/data-use).
 
-La colonne **Types de fichiers** du premier tableau est renseignée automatiquement
+Lorsque **Tous les types** est choisi, la colonne **Types de fichiers** du premier tableau est renseignée automatiquement
 en arrière-plan : par exemple `CAL` et `COADD` pour Roman,
 `CAL` et `I2D` pour JWST, ou `DRZ`, `DRC`, `DRW`, `FLT` et `FLC` pour HST.
 Il utilise les produits scientifiques compatibles, le cache SQLite lorsqu'il
@@ -65,6 +79,8 @@ reste indiquée et la liste est signalée comme incomplète. Le chargement ulté
 des produits peut toutefois se limiter à cette image principale, même si d'autres
 types apparaissent dans le premier tableau. Les échecs sont signalés et le
 chargement peut être arrêté.
+Lorsqu'un type est choisi, la colonne indique le type du fichier principal ou
+les types trouvés lors de la vérification des observations sans fichier principal.
 
 Les cases des groupes au-dessus de la carte permettent d'afficher un, plusieurs
 ou aucun contour de filtre. Elles ne modifient ni les observations cochées, ni

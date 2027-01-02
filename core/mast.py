@@ -461,6 +461,7 @@ def search_observations(
     "calib_level,"
     "s_region,"
     "jpegURL,"
+    "dataURL,"
     "target_name"
 )
 
@@ -551,17 +552,19 @@ def prepare_science_image_product(product, observation):
     return enriched_product
 
 
+SCIENCE_IMAGE_FILE_TYPES = {
+    "Roman": ("CAL", "COADD"),
+    "JWST": ("CAL", "I2D"),
+    "HST": ("DRC", "DRZ", "DRW", "FLC", "FLT"),
+}
+
+
 def science_image_product_type(product):
     filename = str(product.get("productFilename") or "").lower().removesuffix(".gz")
     mission = telescope_key(product.get("obs_collection"))
-    suffixes = {
-        "Roman": ("cal", "coadd"),
-        "JWST": ("cal", "i2d"),
-        "HST": ("drc", "drz", "drw", "flc", "flt"),
-    }
-    for kind in suffixes.get(mission, ()):
-        if filename.endswith((f"_{kind}.fits", f"_{kind}.asdf")):
-            return kind.upper()
+    for kind in SCIENCE_IMAGE_FILE_TYPES.get(mission, ()):
+        if filename.endswith((f"_{kind.lower()}.fits", f"_{kind.lower()}.asdf")):
+            return kind
     subgroup = str(product.get("productSubGroupDescription") or "").strip().upper()
     if subgroup and subgroup not in {"SCIENCE", "UNKNOWN", "NONE"}:
         return subgroup

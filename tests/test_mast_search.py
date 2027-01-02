@@ -6,7 +6,7 @@ import unittest
 import urllib.parse
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from streamlit.testing.v1 import AppTest
 
@@ -20,6 +20,7 @@ from core.mast import (
     mission_matches,
     search_observations,
 )
+from ui.pages.recherche_mast import filter_observations_by_file_type, run_mast_search
 
 
 def response(payload):
@@ -32,6 +33,122 @@ def wait_for_search(job):
     deadline = time.monotonic() + 5
     while job["status"] == "running" and time.monotonic() < deadline:
         time.sleep(0.01)
+
+
+class FileTypeFilterTests(unittest.TestCase):
+    def test_old_search_cache_without_primary_file_is_refreshed(self):
+        old = {"obsid": "1", "obs_collection": "ROMAN", "dataproduct_type": "image",
+               "calib_level": 2, "instrument_name": "WFI"}
+        fresh = {**old, "dataURL": "mast:ROMAN/product/r_cal.asdf"}
+        cached = {"ra": 10.0, "dec": 20.0, "canonical": "M16", "observations": [old]}
+        job = {
+            "target": "M16", "radius": 0.1, "mission": "NGRST (Nancy Grace Roman Space Telescope)",
+            "file_type": "CAL", "diagnostic_log": Mock(),
+            "cancellation": MastRequestCancellation(), "counts": {},
+        }
+        with patch("ui.pages.recherche_mast.get_cached_search_by_target", return_value=cached), \
+             patch("ui.pages.recherche_mast.resolve_target_or_coordinates",
+                   return_value=(10.0, 20.0, "M16")), \
+             patch("ui.pages.recherche_mast.get_cached_search_observations", return_value=[old]), \
+             patch("ui.pages.recherche_mast.search_observations", return_value=[fresh]) as search, \
+             patch("ui.pages.recherche_mast.save_search", return_value=1), \
+             patch("ui.pages.recherche_mast.save_observations"):
+            run_mast_search(job)
+        search.assert_called_once()
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["result"]["observations"], [fresh])
+
+    def test_primary_file_filters_each_supported_mission_without_product_queries(self):
+        examples = (
+            ("ROMAN", "WFI", "CAL", "r_cal.asdf", "r_coadd.asdf"),
+            ("JWST", "NIRCAM", "I2D", "jw_i2d.fits", "jw_cal.fits"),
+            ("HST", "ACS/WFC", "DRC", "hst_drc.fits", "hst_drz.fits"),
+        )
+        for mission, instrument, file_type, selected, excluded in examples:
+            with self.subTest(mission=mission):
+                observations = [
+                    {"obsid": str(index), "obs_collection": mission,
+                     "instrument_name": instrument, "filters": "F200W",
+                     "dataproduct_type": "image", "calib_level": 2,
+                     "dataURL": f"mast:{mission}/product/{filename}"}
+                    for index, filename in enumerate((selected, excluded), 1)
+                ]
+                with patch("ui.pages.recherche_mast.get_products") as get_products:
+                    found, labels = filter_observations_by_file_type(
+                        observations, file_type, MastRequestCancellation(), Mock()
+                    )
+                self.assertEqual(found, observations[:1])
+                self.assertEqual(labels, {"1": f"{file_type} (fichier principal)"})
+                get_products.assert_not_called()
+
+    def test_missing_primary_checks_products_and_reports_failures(self):
+        observation = {
+            "obsid": "1", "obs_collection": "JWST", "instrument_name": "NIRCAM",
+            "dataproduct_type": "image", "calib_level": 2, "dataURL": None,
+        }
+        product = {"productType": "SCIENCE", "productFilename": "jw_cal.fits"}
+        with patch("ui.pages.recherche_mast.get_observation_file_types", return_value=None), \
+             patch("ui.pages.recherche_mast.get_observation_products", return_value=None), \
+             patch("ui.pages.recherche_mast.save_observation_file_types"), \
+             patch("ui.pages.recherche_mast.get_products", return_value=[product]) as fetch:
+            found, labels = filter_observations_by_file_type(
+                [observation], "CAL", MastRequestCancellation(), Mock()
+            )
+        self.assertEqual(found, [observation])
+        self.assertEqual(labels, {"1": "CAL"})
+        fetch.assert_called_once()
+
+        with patch("ui.pages.recherche_mast.get_observation_file_types", return_value=None), \
+             patch("ui.pages.recherche_mast.get_observation_products", return_value=None), \
+             patch("ui.pages.recherche_mast.get_products", side_effect=RuntimeError("MAST indisponible")):
+            with self.assertRaisesRegex(RuntimeError, "MAST indisponible"):
+                filter_observations_by_file_type(
+                    [observation], "CAL", MastRequestCancellation(), Mock()
+                )
+
+    def test_selected_type_is_used_in_the_search_and_first_table(self):
+        observations = [
+            {"obsid": str(index), "obs_collection": "ROMAN", "instrument_name": "WFI",
+             "filters": "F158", "dataproduct_type": "image", "calib_level": 2,
+             "dataURL": f"mast:ROMAN/product/r_{kind}.asdf"}
+            for index, kind in enumerate(("cal", "coadd"), 1)
+        ]
+        release = threading.Event()
+
+        def search(*args, **kwargs):
+            if not release.wait(5):
+                raise RuntimeError("Délai du test dépassé")
+            return observations
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        with tempfile.TemporaryDirectory() as folder, \
+             patch("core.siril.get_data_directory", return_value=folder), \
+             patch("core.database.get_cached_search_observations", return_value=None), \
+             patch("core.database.save_search", return_value=1), \
+             patch("core.database.save_observations") as save, \
+             patch("core.mast.search_observations", side_effect=search), \
+             patch("core.mast.get_products") as get_products:
+            app = AppTest.from_file(str(page)).run()
+            app.selectbox[0].select("NGRST (Nancy Grace Roman Space Telescope)").run()
+            app.selectbox[1].select("CAL").run()
+            app.text_input[0].set_value("55.5, -47.2")
+            job = None
+            try:
+                app.button(key="FormSubmitter:search_form-🔍 Rechercher dans MAST").click().run()
+                job = app.session_state["mast_search_job"]
+            finally:
+                release.set()
+                if job:
+                    wait_for_search(job)
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual(job["file_type"], "CAL")
+            save.assert_called_once_with(1, observations)
+            app.run()
+            self.assertFalse(app.exception)
+            rows = json.loads(app.get("component_instance")[0].proto.json_args)["rows"]
+            self.assertEqual([row["obsid"] for row in rows], ["1"])
+            self.assertEqual(rows[0]["Types de fichiers"], "CAL (fichier principal)")
+            get_products.assert_not_called()
 
 
 class MastSearchTests(unittest.TestCase):

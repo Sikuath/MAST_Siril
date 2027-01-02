@@ -24,6 +24,7 @@ from ui.workflow_log import show_workflow_log, start_workflow_log
 from core.downloads import MAX_PARALLEL_DOWNLOADS
 from core.mast import (
     MISSIONS,
+    SCIENCE_IMAGE_FILE_TYPES,
     MastRequestCancellation,
     MastRequestCancelled,
     fetch_preview_image,
@@ -206,6 +207,56 @@ def run_observation_type_job(job):
         if job["status"] == "running":
             job["error"] = "Erreur inattendue ; consultez le journal de l'application."
             job["status"] = "error"
+
+
+def filter_observations_by_file_type(observations, file_type, cancellation, diagnostic_log):
+    matching = []
+    labels = {}
+    missing = []
+    for observation in observations:
+        cancellation.check()
+        data_url = str(observation.get("dataURL") or "").strip()
+        if not data_url:
+            missing.append(observation)
+            continue
+        product = prepare_science_image_product(
+            {"productType": "SCIENCE", "productFilename": data_url}, observation
+        )
+        if product and science_image_product_type(product) == file_type:
+            matching.append(observation)
+            labels[str(get_obsid(observation))] = f"{file_type} (fichier principal)"
+
+    if missing:
+        diagnostic_log.info(
+            f"Vérification des produits de {len(missing)} observation(s) "
+            "sans fichier principal renseigné."
+        )
+        job = {
+            "status": "running",
+            "observations": missing,
+            "cancellation": cancellation,
+            "lock": threading.Lock(),
+            "completed": 0,
+            "results": {},
+            "errors": {},
+            "cache_warnings": [],
+        }
+        run_observation_type_job(job)
+        cancellation.check()
+        if job["status"] != "completed" or job["errors"]:
+            details = job.get("error") or "; ".join(
+                f"{obsid} : {error}" for obsid, error in job["errors"].items()
+            )
+            raise RuntimeError(f"Vérification des types incomplète : {details}")
+        for warning in job["cache_warnings"]:
+            diagnostic_log.warning(f"Cache des types : {warning}")
+        for observation in missing:
+            obsid = str(get_obsid(observation))
+            label = job["results"][obsid]
+            if file_type in {kind.strip() for kind in label.split(",")}:
+                matching.append(observation)
+                labels[obsid] = label
+    return matching, labels
 
 
 def run_products_job(job):
@@ -623,6 +674,7 @@ def run_mast_search(job):
 
     try:
         target = job["target"].strip()
+        file_type = job.get("file_type")
         observations = None
         cached_by_target = False
 
@@ -640,6 +692,11 @@ def run_mast_search(job):
                     f"Lecture SQLite par cible impossible : {exc}"
                 )
 
+            if cached is not None and file_type and any(
+                "dataURL" not in obs for obs in cached["observations"]
+            ):
+                diagnostic_log.info("Cache ancien sans fichier principal : recherche MAST nécessaire.")
+                cached = None
             if cached is not None:
                 ra = cached["ra"]
                 dec = cached["dec"]
@@ -679,6 +736,11 @@ def run_mast_search(job):
                     "Interrogation de MAST."
                 )
 
+            if observations is not None and file_type and any(
+                "dataURL" not in obs for obs in observations
+            ):
+                diagnostic_log.info("Cache ancien sans fichier principal : recherche MAST nécessaire.")
+                observations = None
             if observations is not None:
                 diagnostic_log.success(
                     f"SQLite : {len(observations)} observations réutilisées. "
@@ -747,6 +809,15 @@ def run_mast_search(job):
                     f"Enregistrement SQLite impossible : {exc}"
                 )
 
+        type_values = None
+        if file_type:
+            observations, type_values = filter_observations_by_file_type(
+                observations, file_type, cancellation, diagnostic_log
+            )
+            diagnostic_log.info(
+                f"Filtre {file_type} : {len(observations)} observation(s) retenue(s)."
+            )
+
         t_sorted_start = perf_counter()
         observations.sort(
             key=observation_instrument_score,
@@ -766,6 +837,7 @@ def run_mast_search(job):
         job["result"] = {
             "canonical": canonical,
             "observations": observations,
+            "type_values": type_values,
         }
         job["status"] = "completed"
 
@@ -886,6 +958,9 @@ def render_mast_search_status():
         st.session_state.pop("observation_type_values", None)
         st.session_state.pop("observation_type_report", None)
         st.session_state.pop("observation_types_auto_started", None)
+        if job["result"].get("type_values") is not None:
+            st.session_state["observation_type_values"] = job["result"]["type_values"]
+            st.session_state["observation_types_auto_started"] = True
         st.session_state["observations"] = observations
         st.session_state["canonical"] = job["result"]["canonical"]
         st.session_state["target"] = job["target"]
@@ -1327,6 +1402,33 @@ def render():
     st.session_state.setdefault("mast_target_input", "M16")
     st.session_state.setdefault("mast_radius_input", 0.15)
 
+    mission = st.selectbox(
+        "Mission",
+        MISSIONS,
+        help=(
+            "La mission choisie filtre les observations. "
+            "Ses types de produits prioritaires sont ensuite mis en avant. "
+            "TESS, Kepler et FUSE sont masquées, y compris avec « Toutes »."
+        ),
+    )
+    file_types = SCIENCE_IMAGE_FILE_TYPES.get(telescope_key(mission), ())
+    file_type = None
+    if file_types:
+        selected_type = st.selectbox(
+            "Type de fichier à inclure dans le premier tableau",
+            ("Tous les types", *file_types),
+            help=(
+                "Le filtre utilise le fichier principal de chaque observation. "
+                "Si celui-ci est absent, ses produits sont vérifiés séparément."
+            ),
+        )
+        if selected_type != "Tous les types":
+            file_type = selected_type
+            st.caption(
+                "Les observations dont le fichier principal est d'un autre type "
+                "sont exclues, même si elles peuvent avoir des produits associés."
+            )
+
     with st.form("search_form"):
         col1, col2 = st.columns([3, 1])
         target_input = col1.text_input(
@@ -1334,15 +1436,6 @@ def render():
             key="mast_target_input",
             help="Nom MAST ou coordonnées en degrés sous la forme RA, DEC (ex. 274.7, -13.8).",
             width=360,
-        )
-        mission = col2.selectbox(
-            "Mission",
-            MISSIONS,
-            help=(
-                "La mission choisie filtre les observations. "
-                "Ses types de produits prioritaires sont ensuite mis en avant. "
-                "TESS, Kepler et FUSE sont masquées, y compris avec « Toutes »."
-            ),
         )
         col3, col4 = st.columns(2)
         radius = col1.number_input(
@@ -1369,7 +1462,7 @@ def render():
                 st.error(f"Impossible de créer le journal de diagnostic : {exc}")
                 return
             show_workflow_log()
-        log.write("MAST", f"Recherche : cible={target_input}, mission={mission}, rayon={radius}, téléchargement={download_root}")
+        log.write("MAST", f"Recherche : cible={target_input}, mission={mission}, type={file_type or 'tous'}, rayon={radius}, téléchargement={download_root}")
         st.session_state["mast_diagnostic_history"] = []
         previous_job = st.session_state.get("mast_search_job")
         if previous_job:
@@ -1410,6 +1503,7 @@ def render():
             "diagnostic_log": DiagnosticLog(workflow_log=log, stage="MAST"),
             "counts": {},
             "download_root": download_root,
+            "file_type": file_type,
             "mast_progress": None,
             "mission": mission,
             "radius": radius,
@@ -1818,4 +1912,5 @@ def render():
                 st.error(f"Impossible d’ouvrir le dossier : {exc}")
 
 
-render()
+if __name__ == "__main__":
+    render()
