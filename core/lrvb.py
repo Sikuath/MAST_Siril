@@ -212,17 +212,14 @@ def preview_rgb(rgb, white_level):
     return np.moveaxis((np.clip(scaled, 0, 1) * 255).astype(np.uint8), 0, -1)
 
 
-def save_rgb_channels(prefix, rgb, header, luminance=None, extension=".fits"):
+def save_rgb_channels(prefix, rgb, header, extension=".fits"):
     if rgb.ndim != 3 or rgb.shape[0] != 3:
         raise ValueError("Trois couches RVB sont nécessaires pour l'export.")
-    if luminance is not None and luminance[0].shape != rgb.shape[1:]:
-        raise ValueError("La luminance doit être alignée sur les couches RVB.")
     prefix = Path(prefix)
     if prefix.suffix.lower() in (".fits", ".fit", ".fts"):
         prefix = prefix.with_suffix("")
-    channels = ("R", "V", "B") if luminance is None else ("R", "V", "B", "L")
     outputs = tuple(
-        prefix.with_name(f"{prefix.name}_{channel}{extension}") for channel in channels
+        prefix.with_name(f"{prefix.name}_{channel}{extension}") for channel in ("R", "V", "B")
     )
     existing = [path for path in outputs if path.exists()]
     if existing:
@@ -232,9 +229,6 @@ def save_rgb_channels(prefix, rgb, header, luminance=None, extension=".fits"):
         channel_header = header.copy()
         channel_header.add_history(f"Channel {channel}")
         fits.PrimaryHDU(data=data, header=channel_header).writeto(output, overwrite=False)
-    if luminance is not None:
-        data, luminance_header = luminance
-        fits.PrimaryHDU(data=data, header=luminance_header).writeto(outputs[-1], overwrite=False)
     return outputs
 
 

@@ -16,10 +16,17 @@ from core.palettes import (
     PRESETS,
     compose_palette,
     load_palettes,
-    luminance_from_band,
     save_palette,
     save_palette_rgb,
 )
+from ui.composition_4filtres import render as render_four_filters
+from ui.composition_commun import channel_swatch
+from ui.composition_lrvb import render as render_lrvb
+
+
+RVB_MODULE = "RVB : canaux mono pour Siril"
+LRVB_MODULE = "LRVB : image couleur"
+FOUR_FILTER_MODULE = "4 filtres : image couleur"
 
 
 def format_file_size(size):
@@ -45,20 +52,47 @@ def read_mosaic_header(path, size, modified_ns):
     }
 
 
+def release_aligned_layers():
+    # Les couches alignées sont volumineuses : on ne garde que celles du module actif.
+    st.session_state.pop("palette_aligned", None)
+    st.session_state.pop("lrvb_aligned", None)
+    st.session_state.pop("four_aligned", None)
+
+
 def render():
     st.title("🎨 Recomposition et palettes")
-    st.markdown(
-        "Choisissez trois mosaïques par ordre de longueur d'onde croissante. "
-        "Les palettes associent les bandes à des couleurs visibles. Le préréglage "
-        "Hubble (SHO) mélange 80 % de la bande longue et 20 % de la moyenne en rouge, "
-        "70 % de la moyenne et 30 % de la courte en vert, et la courte en bleu. "
-        "Cela ne garantit pas que les filtres correspondent aux raies SII, Hα et OIII."
+    module = st.radio(
+        "Module de recomposition",
+        [RVB_MODULE, LRVB_MODULE, FOUR_FILTER_MODULE],
+        key="composition_module",
+        horizontal=True,
+        on_change=release_aligned_layers,
     )
-    st.caption(
-        "Les mosaïques sont alignées sur la couverture la plus étendue et à la "
-        "résolution la plus faible. Les valeurs négatives du mélange sont ramenées à zéro. "
-        "La luminance facultative est exportée séparément, sans être appliquée aux couleurs."
-    )
+    if module == FOUR_FILTER_MODULE:
+        st.markdown(
+            "Choisissez quatre filtres et attribuez une couleur à chacun. Les niveaux "
+            "de chaque filtre sont équilibrés, puis les quatre contributions colorées "
+            "sont additionnées dans un seul fichier FITS couleur (fausses couleurs)."
+        )
+    elif module == LRVB_MODULE:
+        st.markdown(
+            "Choisissez quatre mosaïques L, R, V et B. La palette mélange les couches "
+            "R, V et B, puis la luminance L fixe la brillance de chaque pixel. "
+            "Le résultat est un seul fichier FITS couleur."
+        )
+    else:
+        st.markdown(
+            "Choisissez les mosaïques des canaux R, V et B (R pour la plus grande "
+            "longueur d'onde, B pour la plus petite). Le préréglage "
+            "Hubble (SHO) mélange 80 % du canal R et 20 % du canal V en rouge, "
+            "70 % du canal V et 30 % du canal B en vert, et le canal B en bleu. "
+            "Cela ne garantit pas que les filtres correspondent aux raies SII, Hα et OIII."
+        )
+        st.caption(
+            "Les mosaïques sont alignées sur la couverture la plus étendue et à la "
+            "résolution la plus faible. Les valeurs négatives du mélange sont ramenées à zéro. "
+            "L'export produit trois canaux mono R, V et B, à reconstruire dans Siril."
+        )
     try:
         default_directory = get_data_directory()
         compute_mode = get_mosaic_compute_mode()
@@ -89,21 +123,7 @@ def render():
         st.info("Aucune mosaïque *_mosaic.fits trouvée dans ce dossier.")
         return
 
-    choices_column, filters_column = st.columns([1, 1.25])
-    with choices_column:
-        selected = [
-            st.selectbox(
-                f"Longueur d'onde {channel.lower()}",
-                mosaics,
-                index=None,
-                placeholder="Choisir une mosaïque",
-                format_func=lambda path: mosaic_labels[path],
-                key=f"palette_channel_{channel}",
-                width="stretch",
-            )
-            for channel in CHANNELS
-        ]
-    with filters_column:
+    def show_filters():
         st.subheader("Filtres détectés")
         rows = []
         unreadable = False
@@ -157,11 +177,38 @@ def render():
             "Cibles indicatives, pas une preuve de composition chimique. "
             "Les filtres de pupille JWST peuvent manquer dans les en-têtes des mosaïques."
         )
+
+    if module == LRVB_MODULE:
+        render_lrvb(folder, mosaics, mosaic_labels, compute_mode, show_filters)
+        return
+    if module == FOUR_FILTER_MODULE:
+        render_four_filters(folder, mosaics, mosaic_labels, compute_mode, show_filters)
+        return
+
+    choices_column, filters_column = st.columns([1, 1.25])
+    with choices_column:
+        # Affichage R, V, B ; le traitement suit l'ordre de CHANNELS (B, V, R).
+        selected = []
+        for channel in reversed(CHANNELS):
+            mosaic_column, color_column = st.columns([4, 1], vertical_alignment="bottom")
+            selected.insert(0, mosaic_column.selectbox(
+                f"Canal {channel}",
+                mosaics,
+                index=None,
+                placeholder="Choisir une mosaïque",
+                format_func=lambda path: mosaic_labels[path],
+                key=f"palette_channel_{channel}",
+                width="stretch",
+            ))
+            with color_column:
+                channel_swatch(channel)
+    with filters_column:
+        show_filters()
     started = None
     if st.button("Aligner les couches"):
         st.session_state.pop("palette_aligned", None)
         if any(path is None for path in selected):
-            st.warning("Sélectionnez une mosaïque pour chaque bande.")
+            st.warning("Sélectionnez une mosaïque pour chaque canal.")
         else:
             started = perf_counter()
             try:
@@ -222,7 +269,7 @@ def render():
         st.info("La vérification de couverture a changé : alignez à nouveau les couches.")
         return
     st.caption(
-        f"Grille de référence : bande {aligned['reference'].lower()} — "
+        f"Grille de référence : canal {aligned['reference']} — "
         f"{aligned['paths'][CHANNELS.index(aligned['reference'])].name}"
     )
     if aligned["missing_footprints"]:
@@ -236,13 +283,13 @@ def render():
     if common_pixels < available_pixels:
         st.warning(
             f"Sur la grille d'alignement, {common_pixels / available_pixels * 100:.2f} % "
-            "des pixels couverts sont communs aux trois bandes. Les zones sans "
-            "données dans une bande restent absentes de la recomposition."
+            "des pixels couverts sont communs aux trois canaux. Les zones sans "
+            "données dans un canal restent absentes de la recomposition."
         )
     else:
         st.caption(
             "Sur la grille d'alignement, tous les pixels détectés sont communs "
-            "aux trois bandes."
+            "aux trois canaux."
         )
     if not all(aligned["units"]) or len(set(aligned["units"])) > 1:
         st.warning(
@@ -314,20 +361,14 @@ def render():
             else:
                 st.success(f"Palette « {name.strip()} » enregistrée dans {siril.CONFIG_PATH}.")
 
-    luminance_choice = st.selectbox(
-        "Couche de luminance facultative",
-        [None, *CHANNELS],
-        format_func=lambda channel: "Aucune" if channel is None else f"Bande {channel.lower()}",
-        help="Copie la bande alignée sans appliquer la palette ni l'étirement de l'aperçu.",
-        width=360,
-    )
+    st.subheader("Sortie RVB (canaux mono pour Siril)")
     output_folder = st.text_input(
         "Dossier de sortie des couches FITS",
         value=str(folder),
         help="Les noms sont générés automatiquement : télescope_objet_couche.fit.",
         width=600,
     )
-    if st.button("Enregistrer les couches FITS", type="primary"):
+    if st.button("Enregistrer les canaux R, V, B", type="primary"):
         if not output_folder.strip():
             st.error("Indiquez un dossier de sortie pour les couches FITS.")
         else:
@@ -335,16 +376,8 @@ def render():
                 with st.spinner("Création des couches FITS…"):
                     rgb = compose_palette(aligned["layers"], coefficients, gpu=aligned["gpu"])
                     label = choice if coefficients == palettes[choice] else "Personnalisee"
-                    luminance = None
-                    if luminance_choice is not None:
-                        index = CHANNELS.index(luminance_choice)
-                        luminance = luminance_from_band(
-                            aligned["layers"][index], aligned["header"],
-                            selected[index], aligned["units"][index],
-                        )
                     outputs = save_palette_rgb(
                         output_folder, rgb, aligned["header"], selected, coefficients, label,
-                        luminance=luminance,
                     )
             except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Impossible d'enregistrer les couches FITS : {exc}")

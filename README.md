@@ -381,8 +381,8 @@ les marqueurs de conversion Roman sont ignorés.
 
 ### Recomposition et palettes
 
-Dans **Recomposition et palettes**, sélectionnez trois mosaïques en indiquant leurs
-longueurs d'onde courte, moyenne et longue : l'ordre est choisi par l'utilisateur,
+Dans **Recomposition et palettes**, sélectionnez les trois mosaïques **Canal R**,
+**Canal V** et **Canal B** (de la plus grande à la plus petite longueur d'onde) : le choix revient à l'utilisateur,
 il n'est pas déduit automatiquement des filtres. La taille sur disque est affichée
 à côté de chaque fichier. Un tableau présente les filtres détectés dans les
 en-têtes FITS des mosaïques et leurs cibles chimiques indicatives, lorsqu’elles
@@ -390,7 +390,7 @@ sont connues. Les raies et espèces répertoriées ne prouvent pas la compositio
 de l’image ; certains filtres de pupille JWST peuvent manquer dans les en-têtes
 des mosaïques. Le bouton **Aligner les couches**
 conserve la couverture de la mosaïque la plus étendue, sur une grille à la
-résolution de pixel la plus faible des trois bandes. Les zones hors de cette grille
+résolution de pixel la plus faible des trois canaux. Les zones hors de cette grille
 ne sont pas incluses. Après alignement, choisissez une palette prédéfinie et
 ajustez ses cinq coefficients ; l'aperçu est actualisé. Le temps de préparation
 initial, de l'alignement à l'envoi de l'aperçu, est affiché et conservé pendant
@@ -400,41 +400,45 @@ OpenCL, pour l'aperçu et l'export. Les coordonnées des WCS non compatibles TAN
 la lecture et l'écriture FITS et l'étirement de l'aperçu restent sur CPU.
 Le gain dépend notamment de la taille des images et des transferts mémoire.
 Après un changement de mode, réalignez les couches.
-Ces mélanges sont inspirés des palettes SHO mais utilisent les bandes choisies,
+Ces mélanges sont inspirés des palettes SHO mais utilisent les canaux choisis,
 sans supposer qu'elles correspondent à SII, Hα ou OIII :
 
 Le préréglage **Hubble (SHO)** reprend les coefficients d’Astro Studio :
-`R = 0,8 × longue + 0,2 × moyenne`, `V = 0,7 × moyenne + 0,3 × courte` et
-`B = courte`. Il s'agit d'un mélange de couleurs ; les filtres sélectionnés ne
+`R = 0,8 × canal R + 0,2 × canal V`, `V = 0,7 × canal V + 0,3 × canal B` et
+`B = canal B`. Il s'agit d'un mélange de couleurs ; les filtres sélectionnés ne
 sont pas nécessairement les raies SII, Hα et OIII.
 Le préréglage **Foraxx Pro**, également repris d’Astro Studio, utilise
-`R = 0,6 × longue + 0,4 × moyenne`, `V = 0,4 × moyenne + 0,6 × courte`
-et `B = courte`. Les préréglages possèdent chacun une combinaison de coefficients distincte.
+`R = 0,6 × canal R + 0,4 × canal V`, `V = 0,4 × canal V + 0,6 × canal B`
+et `B = canal B`. Les préréglages possèdent chacun une combinaison de coefficients distincte.
 Les noms des couches utilisent automatiquement le télescope (`TELESCOP`) et
 l'objet (`OBJECT` ou `TARGNAME`) de la mosaïque de référence, par exemple
 `HST_M16_R.fit`. Ces métadonnées doivent être présentes pour l'export.
 
 ```text
-R = R_longue × longue + R_moyenne × moyenne
-V = V_moyenne × moyenne + V_courte × courte
-B = B_courte × courte
+R = R_R × canal R + R_V × canal V
+V = V_V × canal V + V_B × canal B
+B = B_B × canal B
 ```
 
 Les coefficients ne sont pas normalisés. Les valeurs négatives après mélange
 sont ramenées à zéro et les pixels sans couverture commune restent invalides.
 Il s'agit de fausses couleurs destinées à la visualisation, pas d'une
-calibration photométrique ; vérifiez les unités, car les niveaux des bandes ne
+calibration photométrique ; vérifiez les unités, car les niveaux des canaux ne
 sont pas harmonisés. L'étirement ne concerne que l'aperçu. Choisissez un dossier
-de sortie et cliquez sur **Enregistrer les couches FITS** pour obtenir trois FITS 2D
+de sortie et cliquez sur **Enregistrer les canaux R, V, B** pour obtenir trois FITS 2D
 distincts, suffixés `_R.fit`, `_V.fit` et `_B.fit`. Chaque fichier conserve la grille WCS,
 les noms des sources et les coefficients dans son historique. Un fichier
 existant bloque l'export plutôt que d'être écrasé.
 
-Vous pouvez également choisir une des trois bandes d'entrée comme luminance.
-Elle est enregistrée dans un quatrième FITS `_L` : c'est une copie de la bande
-alignée, sans mélange, écrêtage ni étirement, avec ses propres zones valides et
-son unité FITS si elle est renseignée. Les coefficients de la palette ne
-s'appliquent pas à cette luminance, et elle n'est pas appliquée aux couleurs.
+Ces trois canaux mono sont destinés à être reconstruits en RVB dans Siril.
+
+Le module **LRVB : image couleur**, sélectionnable en haut de la même page,
+prend quatre mosaïques L, R, V et B et enregistre un seul FITS couleur
+`_LRVB.fit` (voir le [guide des palettes](documentation/recomposition_palettes.md#module-lrvb)).
+
+Le module **4 filtres : image couleur** attribue une couleur modifiable à chacun
+de quatre filtres et enregistre un FITS couleur `_4F.fit` (voir le
+[guide](documentation/recomposition_palettes.md#module-4-filtres)).
 
 Pour réutiliser un mélange, donnez-lui un nom dans **Enregistrer une palette
 personnelle**. Il est conservé dans `personal_palettes` de

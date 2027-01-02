@@ -3,26 +3,35 @@ import re
 from pathlib import Path
 
 import numpy as np
+from astropy.io import fits
 from astropy.wcs import WCS
 
 from core.lrvb import common_mask, save_rgb_channels
 from core import siril
 
 
-CHANNELS = ("Courte", "Moyenne", "Longue")
-COEFFICIENT_LABELS = ("R : longue", "R : moyenne", "V : moyenne", "V : courte", "B : courte")
+# Ordre des couches : longueurs d'onde croissantes.
+CHANNELS = ("B", "V", "R")
+COEFFICIENT_LABELS = ("R : canal R", "R : canal V", "V : canal V", "V : canal B", "B : canal B")
 PRESETS = {
     "Équilibrée": (0.7, 0.3, 0.6, 0.4, 1.0),
-    "Courtes renforcées": (0.0, 0.15, 0.3, 0.7, 1.0),
-    "Courtes douces": (0.0, 0.1, 0.6, 0.4, 1.0),
-    "Moyennes renforcées": (0.2, 0.8, 0.8, 0.2, 0.8),
-    "Courtes dominantes": (0.0, 0.1, 0.0, 1.0, 1.0),
+    "B renforcé": (0.0, 0.15, 0.3, 0.7, 1.0),
+    "B doux": (0.0, 0.1, 0.6, 0.4, 1.0),
+    "V renforcé": (0.2, 0.8, 0.8, 0.2, 0.8),
+    "B dominant": (0.0, 0.1, 0.0, 1.0, 1.0),
     "Transitions douces": (0.5, 0.5, 0.5, 0.5, 1.0),
     "Or et bleu": (1.0, 0.0, 0.5, 0.5, 1.0),
     "Cyan et orange": (0.9, 0.1, 0.3, 0.7, 1.0),
     "Hubble (SHO)": (0.8, 0.2, 0.7, 0.3, 1.0),
     "Foraxx Pro": (0.6, 0.4, 0.4, 0.6, 1.0),
 }
+# Couleurs par défaut, de la plus petite à la plus grande longueur d'onde.
+FOUR_FILTER_COLORS = (
+    ("Bleu", "#0000FF"),
+    ("Cyan", "#00FFFF"),
+    ("Orange", "#FF8000"),
+    ("Rouge", "#FF0000"),
+)
 
 
 def validate_coefficients(coefficients):
@@ -54,6 +63,46 @@ def compose_palette(layers, coefficients, gpu=None):
     rgb[1] = g_middle * middle + g_short * short
     rgb[2] = b_short * short
     np.maximum(rgb, 0, out=rgb)
+    rgb[:, ~common_mask(layers)] = np.nan
+    return rgb
+
+
+def _color_components(color):
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ValueError(f"Couleur invalide : {color}")
+    return np.array([int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)], dtype=np.float32)
+
+
+def filter_levels(layers):
+    """Noir et blanc de chaque filtre, pour comparer des niveaux très différents."""
+    valid = common_mask(layers)
+    levels = []
+    for layer in layers:
+        black, white = (float(value) for value in np.percentile(layer[valid], (1, 99.5)))
+        if white <= black:
+            black, white = 0.0, white if white > 0 else 1.0
+        levels.append((black, white))
+    return levels
+
+
+def compose_four_filters(layers, colors, intensities, levels):
+    if not len(layers) == len(colors) == len(intensities) == len(levels) == 4:
+        raise ValueError("Quatre couches, couleurs et intensités sont nécessaires.")
+    if any(layer.shape != layers[0].shape for layer in layers):
+        raise ValueError("Les couches doivent être alignées sur la même grille.")
+    components = [_color_components(color) for color in colors]
+    # Indépendant des intensités, pour que les curseurs restent efficaces.
+    scale = float(np.sum(components, axis=0).max())
+    if scale == 0:
+        raise ValueError("Choisissez au moins une couleur autre que le noir.")
+    rgb = np.zeros((3, *layers[0].shape), dtype=np.float32)
+    for layer, color, intensity, (black, white) in zip(
+        layers, components, intensities, levels
+    ):
+        normalized = np.maximum((layer - black) / (white - black), 0) * (intensity / scale)
+        for channel, weight in zip(rgb, color):
+            if weight:
+                channel += weight * normalized
     rgb[:, ~common_mask(layers)] = np.nan
     return rgb
 
@@ -183,13 +232,7 @@ def _filename_component(value, label):
     return cleaned
 
 
-def save_palette_rgb(
-    output_folder, rgb, reference_header, paths, coefficients, palette_name,
-    luminance=None,
-):
-    coefficients = validate_coefficients(coefficients)
-    if len(paths) != len(CHANNELS):
-        raise ValueError("Trois sources sont nécessaires pour l'export.")
+def _output_target(output_folder, reference_header):
     object_name = _object_name_from_header(reference_header)
     telescope = str(reference_header.get("TELESCOP") or "").strip()
     if telescope.upper() in {"", "UNKNOWN", "NONE", "N/A"}:
@@ -204,25 +247,66 @@ def save_palette_rgb(
     header = WCS(reference_header).celestial.to_header()
     header["OBJECT"] = object_name
     header["TELESCOP"] = telescope
+    return prefix, header
+
+
+def save_lrvb_image(
+    output_folder, rgb, reference_header, paths, coefficients, palette_name,
+    luminance_weight,
+):
+    coefficients = validate_coefficients(coefficients)
+    if rgb.ndim != 3 or rgb.shape[0] != 3 or len(paths) != 4:
+        raise ValueError("Une image couleur et quatre sources L, R, V, B sont nécessaires.")
+    prefix, header = _output_target(output_folder, reference_header)
+    output = prefix.with_name(f"{prefix.name}_LRVB.fit")
+    safe_name = palette_name.encode("ascii", "backslashreplace").decode("ascii")
+    header.add_history(f"LRVB color image, palette: {safe_name}")
+    header.add_history("Negative values clipped to zero; not photometric.")
+    for channel, source in zip("LRVB", paths):
+        source_name = Path(source).name.encode("ascii", "backslashreplace").decode("ascii")
+        header.add_history(f"{channel}: {source_name}")
+    header.add_history(f"Luminance weight: {luminance_weight:g}")
+    header.add_history("Coefficients R<-R R<-V V<-V V<-B B<-B: "
+                       + " ".join(f"{value:g}" for value in coefficients))
+    # overwrite=False : un fichier existant lève une erreur au lieu d'être écrasé.
+    fits.PrimaryHDU(data=rgb, header=header).writeto(output, overwrite=False)
+    return output
+
+
+def save_four_filter_image(
+    output_folder, rgb, reference_header, paths, colors, intensities, levels,
+):
+    if rgb.ndim != 3 or rgb.shape[0] != 3 or len(paths) != 4:
+        raise ValueError("Une image couleur et quatre sources sont nécessaires.")
+    prefix, header = _output_target(output_folder, reference_header)
+    output = prefix.with_name(f"{prefix.name}_4F.fit")
+    header.add_history("Four-filter false-color image; balanced levels, not photometric.")
+    for number, (source, color, intensity, (black, white)) in enumerate(
+        zip(paths, colors, intensities, levels), start=1
+    ):
+        source_name = Path(source).name.encode("ascii", "backslashreplace").decode("ascii")
+        header.add_history(f"Filter {number}: {source_name}")
+        header.add_history(
+            f"Filter {number}: color={color} intensity={intensity:g} "
+            f"black={black:g} white={white:g}"
+        )
+    fits.PrimaryHDU(data=rgb, header=header).writeto(output, overwrite=False)
+    return output
+
+
+def save_palette_rgb(
+    output_folder, rgb, reference_header, paths, coefficients, palette_name,
+):
+    coefficients = validate_coefficients(coefficients)
+    if len(paths) != len(CHANNELS):
+        raise ValueError("Trois sources sont nécessaires pour l'export.")
+    prefix, header = _output_target(output_folder, reference_header)
     safe_name = palette_name.encode("ascii", "backslashreplace").decode("ascii")
     header.add_history(f"Infrared false-color palette: {safe_name}")
     header.add_history("Negative output values clipped to zero; not photometric.")
     for channel, source in zip(CHANNELS, paths):
         source_name = Path(source).name.encode("ascii", "backslashreplace").decode("ascii")
         header.add_history(f"{channel}: {source_name}")
-    header.add_history("Coefficients R-long R-mid G-mid G-short B-short: "
+    header.add_history("Coefficients R<-R R<-V V<-V V<-B B<-B: "
                        + " ".join(f"{value:g}" for value in coefficients))
-    return save_rgb_channels(prefix, rgb, header, luminance=luminance, extension=".fit")
-
-
-def luminance_from_band(layer, reference_header, source, unit):
-    header = WCS(reference_header).celestial.to_header()
-    for keyword in ("OBJECT", "TARGNAME", "TELESCOP"):
-        if reference_header.get(keyword):
-            header[keyword] = reference_header[keyword]
-    if unit:
-        header["BUNIT"] = unit
-    source_name = Path(source).name.encode("ascii", "backslashreplace").decode("ascii")
-    header.add_history(f"Luminance: aligned input band {source_name}")
-    header.add_history("No palette mixing or display stretch applied.")
-    return layer, header
+    return save_rgb_channels(prefix, rgb, header, extension=".fit")
