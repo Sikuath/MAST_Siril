@@ -3,7 +3,7 @@
 import numpy as np
 import streamlit as st
 
-from core.lrvb import align_mosaics, common_mask
+from core.lrvb import align_mosaics, common_mask, mosaic_footprint_path
 
 
 # Les couleurs des canaux sont fixes : simples repères, contrairement au module 4 filtres.
@@ -56,7 +56,7 @@ def align_layers(selected, channels, compute_mode):
         "coverage": np.count_nonzero(valid) / np.count_nonzero(available),
         "missing_footprints": [
             path.name for path in selected
-            if not path.with_name(f"{path.stem}_footprint.fits").is_file()
+            if not mosaic_footprint_path(path).is_file()
         ],
     }
 

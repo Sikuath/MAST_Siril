@@ -379,6 +379,26 @@ eux, mais jamais avec les expositions `_cal`. Les sorties et cartes d’empreint
 sont enregistrées dans `MOSAICS_ROMAN` par défaut. Les FITS qui ne portent pas
 les marqueurs de conversion Roman sont ignorés.
 
+### Prétraitement mosaïques
+
+Dans **Prétraitement mosaïques**, le dossier de sortie des mosaïques est proposé
+par défaut et peut être modifié. Les fichiers FITS sont recherchés aussi dans
+les sous-dossiers : cochez ceux à traiter puis choisissez la réparation des
+pixels noirs JWST monochrome (FITS 2D) ou RVB (FITS couleur à trois plans
+R, V, B). Le mode RVB sépare les couches en fichiers temporaires, applique le
+script monochrome à chacune puis recompose l'image. Les étapes sont affichées
+pendant le traitement. Prévoyez de l'espace dans le dossier du fichier source :
+les fichiers temporaires y sont créés puis supprimés à la fin.
+Les originaux sont conservés ; chaque fichier produit
+une image `_REPAIRED` et une carte `_REPAIR_MASK.fits` dans son dossier.
+La carte RVB contient trois plans de correction distincts dans le même ordre.
+Une sortie existante bloque le traitement du fichier correspondant.
+
+Les scripts reconstruisent tous les pixels non finis, y compris hors couverture, et
+certains petits trous noirs entourés de pixels lumineux. Contrôlez les résultats
+et la carte avant utilisation scientifique. Les mosaïques réparées sont proposées
+en recomposition avec leur carte de couverture d'origine si elle est présente.
+
 ### Recomposition et palettes
 
 Dans **Recomposition et palettes**, sélectionnez les trois mosaïques **Canal R**,

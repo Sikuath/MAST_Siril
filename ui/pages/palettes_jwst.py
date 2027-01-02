@@ -7,7 +7,9 @@ import streamlit as st
 from astropy.io import fits
 
 from core.filtres import filtres_en_tete
-from core.lrvb import align_mosaics, common_mask, preview_rgb, preview_white_level
+from core.lrvb import (
+    align_mosaics, common_mask, mosaic_footprint_path, preview_rgb, preview_white_level,
+)
 from core import siril
 from core.siril import get_data_directory, get_mosaic_compute_mode
 from core.palettes import (
@@ -110,7 +112,11 @@ def render():
         st.warning(f"Le dossier des mosaïques n'existe pas : {folder}")
         return
     try:
-        mosaics = sorted(path for path in folder.rglob("*_mosaic.fits") if path.is_file())
+        mosaics = sorted(
+            path for path in folder.rglob("*.fits")
+            if path.name.endswith(("_mosaic.fits", "_mosaic_REPAIRED.fits"))
+            and path.is_file()
+        )
         mosaic_stats = {path: path.stat() for path in mosaics}
         mosaic_labels = {
             path: f"{path.relative_to(folder)} ({format_file_size(mosaic_stats[path].st_size)})"
@@ -120,7 +126,7 @@ def render():
         st.error(f"Impossible de rechercher les mosaïques ou de lire leur taille : {exc}")
         return
     if not mosaics:
-        st.info("Aucune mosaïque *_mosaic.fits trouvée dans ce dossier.")
+        st.info("Aucune mosaïque *_mosaic.fits ou *_mosaic_REPAIRED.fits trouvée dans ce dossier.")
         return
 
     def show_filters():
@@ -251,7 +257,7 @@ def render():
                     "available_pixels": available_pixels,
                     "missing_footprints": [
                         path.name for path in selected
-                        if not path.with_name(f"{path.stem}_footprint.fits").is_file()
+                        if not mosaic_footprint_path(path).is_file()
                     ],
                 }
             except (OSError, RuntimeError, ValueError) as exc:

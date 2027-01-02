@@ -28,6 +28,18 @@ def make_header(crpix1=3):
 
 
 class LrvbTests(unittest.TestCase):
+    def test_repaired_mosaic_uses_original_footprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test_mosaic_REPAIRED.fits"
+            footprint = Path(folder) / "test_mosaic_footprint.fits"
+            weights = np.ones((5, 5), np.float32)
+            weights[0, 0] = 0
+            fits.writeto(path, np.ones((5, 5), np.float32), make_header())
+            fits.writeto(footprint, weights, make_header())
+            data, _, _ = load_mosaic(path)
+            self.assertTrue(np.isnan(data[0, 0]))
+            self.assertEqual(data[1, 1], 1)
+
     def test_mosaic_footprint_masks_only_pixels_without_coverage(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "test_mosaic.fits"

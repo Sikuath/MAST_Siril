@@ -17,6 +17,14 @@ def common_mask(layers):
     return valid
 
 
+def mosaic_footprint_path(path):
+    path = Path(path)
+    footprint = path.with_name(f"{path.stem}_footprint.fits")
+    if not footprint.exists() and path.stem.endswith("_mosaic_REPAIRED"):
+        return path.with_name(f"{path.stem.removesuffix('_REPAIRED')}_footprint.fits")
+    return footprint
+
+
 def load_mosaic(path):
     path = Path(path)
     with fits.open(path, memmap=False) as hdul:
@@ -30,7 +38,7 @@ def load_mosaic(path):
     wcs = WCS(header).celestial
     if not wcs.has_celestial or wcs.pixel_n_dim != 2:
         raise ValueError(f"WCS céleste 2D absent : {path}")
-    footprint_path = path.with_name(f"{path.stem}_footprint.fits")
+    footprint_path = mosaic_footprint_path(path)
     if footprint_path.exists():
         with fits.open(footprint_path, memmap=True) as hdul:
             footprint = hdul[0]

@@ -60,6 +60,11 @@ pages = {
             icon="🎨",
         ),
         st.Page(
+            "ui/pages/pretraitement_mosaiques.py",
+            title="Prétraitement mosaïques",
+            icon="🔧",
+        ),
+        st.Page(
             "ui/pages/traitement_siril.py",
             title=f"![Siril]({siril_icon_data_uri}) Traitement Siril/Gimp",
             icon="",

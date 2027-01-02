@@ -20,6 +20,8 @@ Sélectionnez trois mosaïques et attribuez-les aux **Canal R**, **Canal V** et
 **Canal B** (de la plus grande à la plus petite longueur d’onde). Ce choix
 revient à l’utilisateur et n’est pas déduit
 automatiquement des filtres. La taille des fichiers est affichée dans la liste.
+Les mosaïques `_mosaic_REPAIRED.fits` issues du prétraitement sont également
+proposées ; leur carte de couverture d'origine est utilisée si elle est présente.
 Un tableau présente les filtres détectés dans les en-têtes FITS et, lorsqu’elles
 sont connues, des cibles chimiques indicatives. Ces indications ne prouvent pas
 la composition de l’image ; certains filtres de pupille JWST peuvent manquer
