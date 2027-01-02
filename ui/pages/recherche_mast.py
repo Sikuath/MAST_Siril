@@ -193,7 +193,7 @@ def run_observation_type_job(job):
                     job["completed"] += 1
 
     try:
-        workers = min(10, len(job["observations"]))
+        workers = min(1000, len(job["observations"]))
         if workers:
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = [executor.submit(worker) for _ in range(workers)]
@@ -1405,6 +1405,7 @@ def render():
     mission = st.selectbox(
         "Mission",
         MISSIONS,
+        width=360,
         help=(
             "La mission choisie filtre les observations. "
             "Ses types de produits prioritaires sont ensuite mis en avant. "
@@ -1417,6 +1418,7 @@ def render():
         selected_type = st.selectbox(
             "Type de fichier à inclure dans le premier tableau",
             ("Tous les types", *file_types),
+            width=360,
             help=(
                 "Le filtre utilise le fichier principal de chaque observation. "
                 "Si celui-ci est absent, ses produits sont vérifiés séparément."
