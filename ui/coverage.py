@@ -16,7 +16,8 @@ from core.coverage import (
     projection_center,
     suggest_mosaic_observations,
 )
-from core.mast import get_obsid
+from core.dictionary import telescope_key
+from core.mast import get_obsid, science_image_product_type
 from core.sky_background import (
     coverage_wcs,
     dss_request_parameters,
@@ -55,7 +56,7 @@ def boundary_records(geometry, label, prefix, tolerance):
     return records
 
 
-def coverage_bounds(reference, filters):
+def coverage_bounds(reference, filters, scale=1.1):
     geometries = [
         item["geometry"] for item in filters.values() if item["geometry"] is not None
     ]
@@ -64,7 +65,7 @@ def coverage_bounds(reference, filters):
     ymin = min(bound[1] for bound in bounds)
     xmax = max(bound[2] for bound in bounds)
     ymax = max(bound[3] for bound in bounds)
-    extent = max(xmax - xmin, ymax - ymin) * 1.1
+    extent = max(xmax - xmin, ymax - ymin) * scale
     xmid = (xmin + xmax) / 2
     ymid = (ymin + ymax) / 2
     return (xmid - extent / 2, ymid - extent / 2,
@@ -91,7 +92,11 @@ def coverage_cells(bounds):
     ]
 
 
-def cell_candidate_groups(observations, candidates, reference_id, cell, existing_groups=()):
+def cell_candidate_groups(
+    observations, candidates, reference_id, cell, existing_groups=(), group_size=3,
+):
+    if group_size not in (3, 4):
+        raise ValueError("La grille nécessite trois ou quatre filtres.")
     selected_filters = {
         tokens for obs in observations
         if len(tokens := candidate_filter_tokens(obs)) == 1
@@ -110,7 +115,7 @@ def cell_candidate_groups(observations, candidates, reference_id, cell, existing
         and projected[obsid].intersection(area).area >= (1 - 1e-8) * area.area
     }
     ids = sorted(matching)
-    if not ids:
+    if len(set(matching.values())) < group_size:
         return [], errors
     tree = STRtree([projected[obsid] for obsid in ids])
     neighbors = [set() for _ in ids]
@@ -138,31 +143,64 @@ def cell_candidate_groups(observations, candidates, reference_id, cell, existing
     distance = {obsid: projected[obsid].centroid.distance(center) for obsid in ids}
     best = None
     best_rank = None
-    for index, adjacent in enumerate(neighbors):
-        for other in sorted(adjacent):
-            if other <= index:
-                continue
-            for third in sorted(adjacent & neighbors[other]):
-                if third <= other:
-                    continue
-                group = (ids[index], ids[other], ids[third])
-                if set(group) & assigned and frozenset(group) not in existing:
-                    continue
-                rank = (
-                    -sum(obsid in selected_ids for obsid in group),
-                    sum(distance[obsid] for obsid in group),
-                    group,
+    selected_indexes = {index for index, obsid in enumerate(ids) if obsid in selected_ids}
+
+    def search(group_indexes, available, selected_count, total_distance):
+        nonlocal best, best_rank
+        needed = group_size - len(group_indexes)
+        if not needed:
+            group = tuple(ids[index] for index in group_indexes)
+            if set(group) & assigned and frozenset(group) not in existing:
+                return
+            rank = (-selected_count, total_distance, group)
+            if best_rank is None or rank < best_rank:
+                best, best_rank = group, rank
+            return
+        if len(available) < needed:
+            return
+        if best_rank is not None:
+            max_selected = selected_count + min(needed, len(available & selected_indexes))
+            if max_selected < -best_rank[0]:
+                return
+            if max_selected == -best_rank[0]:
+                minimum_distance = total_distance + sum(
+                    sorted(distance[ids[index]] for index in available)[:needed]
                 )
-                if best_rank is None or rank < best_rank:
-                    best, best_rank = group, rank
+                tolerance = max(1e-12, abs(best_rank[1]) * 1e-12)
+                if minimum_distance > best_rank[1] + tolerance:
+                    return
+                if minimum_distance == best_rank[1]:
+                    remaining = sorted(available)
+                    distances = {distance[ids[index]] for index in remaining}
+                    if len(distances) == 1:
+                        tied_distance = sum(
+                            (distance[ids[index]] for index in remaining[:needed]),
+                            total_distance,
+                        )
+                        first_group = tuple(
+                            ids[index] for index in (*group_indexes, *remaining[:needed])
+                        )
+                        if tied_distance == best_rank[1] and first_group >= best_rank[2]:
+                            return
+        for index in sorted(available):
+            following = {other for other in available & neighbors[index] if other > index}
+            search(
+                (*group_indexes, index), following,
+                selected_count + (index in selected_indexes),
+                total_distance + distance[ids[index]],
+            )
+
+    search((), set(range(len(ids))), 0, 0.0)
     return ([best] if best else []), errors
 
 
 def coverage_chart(
     reference, filters, common, background=None, background_opaque=False,
-    selected_point=None, visible_groups=None,
+    selected_point=None, visible_groups=None, bounds=None,
 ):
-    xmin, ymin, xmax, ymax = coverage_bounds(reference, filters)
+    if bounds is None:
+        bounds = coverage_bounds(reference, filters)
+    xmin, ymin, xmax, ymax = bounds
     extent = xmax - xmin
     tolerance = extent / 3000
     if visible_groups is None:
@@ -326,6 +364,16 @@ def render_product_coverage(
     )
 
 
+def reset_coverage_grid_mode():
+    st.session_state.pop("coverage_grid_groups", None)
+    st.session_state.pop("coverage_clicked_point", None)
+    st.session_state.pop("coverage_click_error", None)
+    st.session_state.pop("coverage_click_unavailable", None)
+    st.session_state["coverage_click_revision"] = (
+        st.session_state.get("coverage_click_revision", 0) + 1
+    )
+
+
 def render_observation_coverage(observations, candidates=()):
     st.subheader("🗺️ Couverture des filtres")
     st.caption(
@@ -338,6 +386,14 @@ def render_observation_coverage(observations, candidates=()):
         "est estimée sur l'union des empreintes des filtres sélectionnés pour "
         "une même mission, un même instrument et une même cible."
     )
+    grid_filter_count = st.radio(
+        "Nombre de filtres pour la grille",
+        (3, 4),
+        format_func=lambda count: f"{count} filtres",
+        horizontal=True,
+        key="coverage_grid_filter_count",
+        on_change=reset_coverage_grid_mode,
+    )
     if not observations:
         st.session_state.pop("coverage_grid_groups", None)
         st.info("Cochez au moins une observation pour comparer les couvertures.")
@@ -346,7 +402,7 @@ def render_observation_coverage(observations, candidates=()):
     by_id = {str(get_obsid(obs)): obs for obs in observations}
     grid_groups = [
         group for group in st.session_state.get("coverage_grid_groups", [])
-        if set(group) <= by_id.keys()
+        if len(group) == grid_filter_count and set(group) <= by_id.keys()
     ]
     st.session_state["coverage_grid_groups"] = grid_groups
     reference_id = st.selectbox(
@@ -476,6 +532,16 @@ def render_observation_coverage(observations, candidates=()):
             key="coverage_dss_opaque",
             disabled=not show_background,
         )
+        reference_observation = by_id[reference_id]
+        is_roman_coadd = (
+            telescope_key(reference_observation.get("obs_collection")) == "Roman"
+            and science_image_product_type({
+                "obs_collection": reference_observation.get("obs_collection"),
+                "productFilename": reference_observation.get("dataURL"),
+            }) == "COADD"
+        )
+        # Leave whole edge cells beyond the selected COADD tiles.
+        bounds = coverage_bounds(reference, filters, scale=1.3 if is_roman_coadd else 1.1)
         background = None
         if show_background:
             st.caption(
@@ -486,7 +552,6 @@ def render_observation_coverage(observations, candidates=()):
             )
             try:
                 center = tuple(projection_center(parse_region(by_id[reference_id].get("s_region"))))
-                bounds = coverage_bounds(reference, filters)
                 with st.spinner("Chargement du fond DSS…"):
                     background, survey, partial = cached_dss_background(center, bounds)
                 if partial:
@@ -494,11 +559,12 @@ def render_observation_coverage(observations, candidates=()):
             except (OSError, RuntimeError, ValueError) as exc:
                 st.warning(f"Fond de ciel DSS indisponible : {exc}")
         st.caption(
-            "Cliquez sur une case pour sélectionner un seul groupe de trois filtres, "
-            "en privilégiant les observations déjà cochées. Chaque observation doit "
+            f"Cliquez sur une case pour sélectionner un seul groupe de {grid_filter_count} filtres, "
+            "parmi les filtres déjà cochés, en privilégiant ces observations. "
+            "Chaque observation doit "
             "indiquer un seul filtre scientifique (hors CLEAR). Chaque empreinte doit "
             "couvrir toute la case et se recouvrir à au moins 99 % dans les deux sens "
-            "avec les deux autres."
+            "avec chacune des autres."
         )
         revision = st.session_state.get("coverage_click_revision", 0)
         previous_point = st.session_state.get("coverage_clicked_point")
@@ -508,11 +574,10 @@ def render_observation_coverage(observations, candidates=()):
             and previous_point["reference_id"] == reference_id
             and set(previous_point["ids"]) <= set(by_id) else None
         )
-        bounds = coverage_bounds(reference, filters)
         chart = st.altair_chart(
             coverage_chart(
                 reference, filters, common, background, background_opaque, selected_point,
-                visible_groups=visible_groups,
+                visible_groups=visible_groups, bounds=bounds,
             ),
             width="content",
             height=min(1200, 590 + 15 * len(filters)),
@@ -538,6 +603,7 @@ def render_observation_coverage(observations, candidates=()):
                     groups, click_errors = cell_candidate_groups(
                         observations, candidates, reference_id, cell,
                         existing_groups=grid_groups,
+                        group_size=grid_filter_count,
                     )
                 except (ValueError, RuntimeError, GEOSException) as exc:
                     groups = []
@@ -547,7 +613,7 @@ def render_observation_coverage(observations, candidates=()):
                     )
                 if not groups and "coverage_click_error" not in st.session_state:
                     st.session_state["coverage_click_error"] = (
-                        "Aucun groupe de trois filtres ne couvre entièrement "
+                        f"Aucun groupe de {grid_filter_count} filtres ne couvre entièrement "
                         "cette case avec un recouvrement d'au moins 99 % dans les deux sens."
                     )
                 elif groups:
@@ -609,7 +675,8 @@ def render_observation_coverage(observations, candidates=()):
                     "Observations du même groupe (filtres, mission, "
                     "instrument et cible), classées par gain estimé. La colonne "
                     "Télécharger reste synchronisée avec le tableau principal. "
-                    "Cocher un candidat sélectionne aussi deux candidats de "
+                    "Indépendamment du choix pour la grille, cocher un candidat "
+                    "sélectionne aussi deux candidats de "
                     "filtres différents déjà sélectionnés, avec un recouvrement "
                     "d'au moins 90 % dans les deux sens. Si deux candidats "
                     "compatibles manquent, la sélection est refusée. Décocher un "

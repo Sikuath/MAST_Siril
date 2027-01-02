@@ -98,20 +98,26 @@ que toutes les extensions sont couvertes dans chaque filtre. Ces estimations
 reposent sur les empreintes des observations : elles ne garantissent pas la
 couverture réelle des produits téléchargés ni des pixels exploitables.
 
-Un clic sur une case de la grille sélectionne un seul groupe compatible de
-trois filtres sélectionnés, sans réutiliser une observation dans plusieurs
+Choisissez trois ou quatre filtres pour la grille (trois par défaut). Un clic
+sur une case sélectionne un seul groupe compatible du nombre de filtres choisi,
+parmi les filtres déjà sélectionnés, sans réutiliser une observation dans plusieurs
 groupes. Un groupe déjà formé peut être utilisé pour une autre case. Chaque empreinte
-doit couvrir 100 % de la case, et les empreintes des trois observations
-doivent se recouvrir entre elles à au moins 99 % dans les deux sens, à une
+doit couvrir 100 % de la case, et les empreintes des observations du groupe
+doivent se recouvrir deux à deux à au moins 99 % dans les deux sens, à une
 tolérance numérique près. Les observations déjà cochées sont conservées ; le
 groupe qui ajoute le moins d'observations est privilégié. Chaque
 observation du groupe doit indiquer un seul filtre scientifique, hors CLEAR.
-Si aucun groupe de trois filtres n'est compatible, aucune observation n'est
-ajoutée. Les empreintes invalides ou indisponibles sont signalées. Ces contours
+Si aucun groupe n'est compatible, aucune observation n'est ajoutée. Changer le
+nombre de filtres réinitialise les groupes de la grille, mais conserve les
+observations cochées. Les empreintes invalides ou indisponibles sont signalées. Ces contours
 MAST restent des estimations et ne garantissent pas la couverture des pixels.
+Pour une référence Roman COADD, la grille laisse davantage de place autour des
+tuiles sélectionnées : cliquez sur une case extérieure pour ajouter les tuiles
+voisines compatibles. Les règles de couverture et de recouvrement restent identiques.
 Le panneau **Observations candidates** permet d’ajouter des candidates
-associées à des observations déjà sélectionnées ; sa sélection groupée conserve
-le critère de recouvrement de 90 %.
+associées à des observations déjà sélectionnées ; sa sélection groupée reste
+indépendante du choix de la grille et utilise trois filtres avec un recouvrement
+de 90 %.
 L’ajout groupé dépend de la disponibilité de candidates compatibles ; les
 observations dont l’empreinte ne peut pas être évaluée peuvent être cochées
 manuellement, mais leur couverture reste indéterminée.

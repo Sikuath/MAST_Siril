@@ -927,6 +927,101 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(app.session_state["selected_observation_ids"], ["1", "2", "3"])
         self.assertTrue(any("Aucun groupe" in item.value for item in app.warning))
 
+    def test_grid_click_adds_four_filter_group(self):
+        import streamlit as st
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        extension = "POLYGON 0.01 0 0.03 0 0.03 0.02 0.01 0.02"
+        filters = ("F090W", "F200W", "F356W", "F444W")
+        app.session_state["observations"] = [
+            observation(str(i + 1), filters[i % 4], reference if i < 4 else extension)
+            for i in range(8)
+        ]
+        app.session_state["selected_observation_ids"] = list("1234")
+        app.session_state["coverage_grid_filter_count"] = 4
+        app.session_state["products_selection_context"] = (tuple("1234"), "1")
+        app.session_state["products"] = [{"productFilename": "old.fits"}]
+        original_chart = st.altair_chart
+        clicks = []
+
+        def chart_with_click(*args, **kwargs):
+            chart = original_chart(*args, **kwargs)
+            if kwargs.get("on_select") == "rerun" and not clicks:
+                clicks.append(True)
+                return SimpleNamespace(selection={"cell_click": [{"cell": 49}]})
+            return chart
+
+        with patch("ui.coverage.st.altair_chart", side_effect=chart_with_click):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], list("12345678"))
+        self.assertEqual(grouped_ids(app.session_state["coverage_grid_groups"]), set("5678"))
+        self.assertEqual(app.session_state["mosaic_linked_candidate_groups"], [list("5678")])
+        self.assertEqual(app.session_state["products"], [])
+        self.assertTrue(any("4 filtres" in item.value for item in app.caption))
+
+    def test_switching_grid_mode_preserves_selected_observations(self):
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        region = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        filters = ("F090W", "F200W", "F356W", "F444W")
+        app.session_state["observations"] = [
+            observation(str(index + 1), name, region)
+            for index, name in enumerate(filters)
+        ]
+        app.session_state["selected_observation_ids"] = list("1234")
+        app.session_state["coverage_grid_groups"] = [tuple("123")]
+        app.session_state["coverage_clicked_point"] = {
+            "reference_id": "1", "ids": list("123"), "point": {"x": 0, "y": 0},
+        }
+        app.run()
+        radio = next(item for item in app.radio if item.label == "Nombre de filtres pour la grille")
+        self.assertEqual(radio.value, 3)
+        radio.set_value(4).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], list("1234"))
+        self.assertEqual(app.session_state["coverage_grid_groups"], [])
+        self.assertNotIn("coverage_clicked_point", app.session_state)
+        self.assertEqual(app.session_state["coverage_grid_filter_count"], 4)
+        app.session_state["coverage_grid_groups"] = [("1", "2", "3", "4")]
+        app.session_state["coverage_clicked_point"] = {"x": 1, "y": 2}
+        app.radio(key="coverage_grid_filter_count").set_value(3).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], list("1234"))
+        self.assertEqual(app.session_state["coverage_grid_groups"], [])
+        self.assertNotIn("coverage_clicked_point", app.session_state)
+        self.assertEqual(app.session_state["coverage_grid_filter_count"], 3)
+
+    def test_grid_click_four_filters_with_only_three_leaves_selection_unchanged(self):
+        import streamlit as st
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        app = AppTest.from_file(str(page))
+        region = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        filters = ("F090W", "F200W", "F444W")
+        app.session_state["observations"] = [
+            observation(str(i + 1), filters[i], region) for i in range(3)
+        ]
+        app.session_state["selected_observation_ids"] = list("123")
+        app.session_state["coverage_grid_filter_count"] = 4
+        original_chart = st.altair_chart
+        clicks = []
+
+        def chart_with_click(*args, **kwargs):
+            chart = original_chart(*args, **kwargs)
+            if kwargs.get("on_select") == "rerun" and not clicks:
+                clicks.append(True)
+                return SimpleNamespace(selection={"cell_click": [{"cell": 44}]})
+            return chart
+
+        with patch("ui.coverage.st.altair_chart", side_effect=chart_with_click):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["selected_observation_ids"], list("123"))
+        self.assertTrue(any("Aucun groupe de 4 filtres" in item.value for item in app.warning))
+
     def test_clicking_grid_reuses_existing_group_and_keeps_selection(self):
         import streamlit as st
 
@@ -1007,6 +1102,53 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(app.exception)
         filenames = {item["productFilename"] for item in app.session_state["products"]}
         self.assertEqual(filenames, {f"r_image{i}_cal.asdf" for i in range(3)})
+
+    def test_roman_coadd_grid_can_extend_into_adjacent_tile(self):
+        import streamlit as st
+
+        page = Path(__file__).resolve().parents[1] / "ui/pages/recherche_mast.py"
+        filters = ("F087", "F158", "F213", "F184")
+        reference = "POLYGON 0 0 0.02 0 0.02 0.02 0 0.02"
+        neighbor = "POLYGON 0.0192 0 0.0392 0 0.0392 0.02 0.0192 0.02"
+        for kind, count in (("coadd", 3), ("coadd", 4), ("cal", 3)):
+            with self.subTest(kind=kind, count=count):
+                app = AppTest.from_file(str(page))
+                app.session_state["observations"] = [
+                    {
+                        **observation(str(i + 1), filters[i % count],
+                                      reference if i < count else neighbor),
+                        "obs_collection": "ROMAN", "instrument_name": "WFI",
+                        "dataURL": f"mast:ROMAN/product/r_image{i}_{kind}.asdf",
+                    }
+                    for i in range(count * 2)
+                ]
+                app.session_state["selected_observation_ids"] = [
+                    str(i + 1) for i in range(count)
+                ]
+                app.session_state["coverage_grid_filter_count"] = count
+                original_chart = st.altair_chart
+                clicks = []
+
+                def chart_with_click(*args, **kwargs):
+                    chart = original_chart(*args, **kwargs)
+                    if kwargs.get("on_select") == "rerun" and not clicks:
+                        clicks.append(True)
+                        return SimpleNamespace(selection={"cell_click": [{"cell": 49}]})
+                    return chart
+
+                with patch("ui.coverage.st.altair_chart", side_effect=chart_with_click):
+                    app.run()
+                self.assertFalse(app.exception)
+                expected_count = count * 2 if kind == "coadd" else count
+                self.assertEqual(
+                    set(app.session_state["selected_observation_ids"]),
+                    {str(i + 1) for i in range(expected_count)},
+                )
+                if kind == "coadd":
+                    self.assertEqual(
+                        grouped_ids(app.session_state["coverage_grid_groups"]),
+                        {str(i + 1) for i in range(count, count * 2)},
+                    )
 
     def test_cell_selects_only_one_matching_group(self):
         from core.coverage import project_observations
@@ -1114,6 +1256,64 @@ class CoverageTests(unittest.TestCase):
             groups, errors = cell_candidate_groups(selected, candidates, "1", cell)
         self.assertFalse(groups)
         self.assertFalse(errors)
+
+    def test_four_filter_group_requires_distinct_filters_and_pairwise_overlap(self):
+        from shapely.geometry import box
+        from ui.coverage import cell_candidate_groups
+
+        filters = ("F090W", "F200W", "F356W", "F444W")
+        selected = [observation(str(i + 1), filters[i], "") for i in range(4)]
+        candidates = [observation(str(i + 5), filters[i], "") for i in range(4)]
+        projected = {str(i): box(20, 20, 30, 30) for i in range(1, 5)}
+        projected.update({str(i): box(0, 0, 10, 10) for i in range(5, 9)})
+        cell = {"x": 4.9, "x2": 5.1, "y": 4.9, "y2": 5.1}
+        with patch("ui.coverage.project_observations", return_value=(None, projected, {})):
+            groups, errors = cell_candidate_groups(selected, candidates, "1", cell, group_size=4)
+            self.assertEqual(grouped_ids(groups), set("5678"))
+            self.assertFalse(errors)
+            projected["7"] = box(-0.09, 0, 9.91, 10)
+            projected["8"] = box(0.09, 0, 10.09, 10)
+            self.assertFalse(cell_candidate_groups(
+                selected, candidates, "1", cell, group_size=4,
+            )[0])
+            projected["7"] = projected["8"] = box(0, 0, 10, 10)
+            projected["8"] = box(0.01, 0, 10.01, 10)
+            edge = {"x": 0, "x2": 0.1, "y": 4.9, "y2": 5.1}
+            self.assertFalse(cell_candidate_groups(
+                selected, candidates, "1", edge, group_size=4,
+            )[0])
+            projected["8"] = box(0, 0, 10, 10)
+            candidates[3]["filters"] = filters[2]
+            self.assertFalse(cell_candidate_groups(
+                selected, candidates, "1", cell, group_size=4,
+            )[0])
+
+    def test_four_filter_group_prefers_selected_and_reuses_existing_group(self):
+        from shapely.geometry import box
+        from ui.coverage import cell_candidate_groups
+
+        filters = ("F090W", "F200W", "F356W", "F444W")
+        selected = [observation(str(i + 1), filters[i], "") for i in range(4)]
+        candidates = [observation(str(i + 5), filters[i], "") for i in range(4)]
+        candidates.append(observation("9", filters[3], ""))
+        projected = {str(i): box(0, 0, 10, 10) for i in range(1, 10)}
+        projected["4"] = box(20, 20, 30, 30)
+        cell = {"x": 4.9, "x2": 5.1, "y": 4.9, "y2": 5.1}
+        with patch("ui.coverage.project_observations", return_value=(None, projected, {})):
+            groups, _ = cell_candidate_groups(selected, candidates, "1", cell, group_size=4)
+            self.assertEqual(grouped_ids(groups), {"1", "2", "3", "8"})
+            selected.append(candidates[3])
+            groups, _ = cell_candidate_groups(
+                selected, candidates, "1", cell,
+                existing_groups=[("1", "2", "3", "8")], group_size=4,
+            )
+            self.assertEqual(grouped_ids(groups), {"1", "2", "3", "8"})
+            projected["8"] = box(20, 20, 30, 30)
+            groups, _ = cell_candidate_groups(
+                selected, candidates, "1", cell,
+                existing_groups=[("1", "2", "3", "8")], group_size=4,
+            )
+            self.assertEqual(grouped_ids(groups), {"5", "6", "7", "9"})
 
     def test_cell_prefers_selected_observations_and_reuses_existing_groups(self):
         from shapely.geometry import box

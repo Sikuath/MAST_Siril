@@ -63,7 +63,7 @@ def render_sidebar(configuration_page=None, journalisation_page=None, base_sqlit
             "[Documentation Siril](https://siril.readthedocs.io/fr/stable/)"
         )
         st.markdown(
-            "[Astrophotographie SIkuath](https://sikuath.github.io/Astrophotographie/)"
+            "[Astrophotographie Sikuath](https://sikuath.github.io/Astrophotographie/)"
         )
         st.divider()
         st.caption(
